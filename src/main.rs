@@ -10,9 +10,11 @@
 
 #![forbid(unsafe_code)]
 
+mod mini;
 mod model;
 mod similarity;
 mod study;
+mod train;
 mod volume;
 mod weights;
 
@@ -30,6 +32,8 @@ const USAGE: &str = "usage:
   dicom-jepa volume <folder | study.zip> [--series N] [--acquisition A] [--depth D] [--stride S] [--window W]
   dicom-jepa embed  <folder | study.zip> [--series N] [--acquisition A] [--frames F] [--stride S] [--clips K]
                     [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
+  dicom-jepa train  <folder | study.zip> [--series N] [--acquisition A] [--steps N] [--batch B] [--lr R]
+                    [--momentum M] [--seed S] [--window W] [--map out.png]
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
@@ -53,6 +57,11 @@ struct Options {
     weights: String,
     head_chunk: usize,
     map: Option<String>,
+    steps: usize,
+    batch: usize,
+    lr: f64,
+    momentum: f32,
+    seed: u64,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -67,6 +76,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
         weights: "tmp/weights/vjepa2-vitl-fpc64-256.safetensors".into(),
         head_chunk: 16,
         map: None,
+        steps: 300,
+        batch: 16,
+        lr: 5e-4,
+        momentum: 0.99,
+        seed: 1,
     };
     let mut i = 0;
     while i < args.len() {
@@ -94,6 +108,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--depth" | "--frames" => out.depth = positive()?,
             "--stride" => out.stride = Some(positive()?),
             "--clips" => out.clips = positive()?,
+            "--steps" => out.steps = positive()?,
+            "--batch" => out.batch = positive()?,
+            "--seed" => out.seed = positive()? as u64,
+            "--lr" => out.lr = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--lr needs a positive number")?,
+            "--momentum" => out.momentum = value.parse().ok().filter(|v: &f32| (0.0..1.0).contains(v)).ok_or("--momentum needs a number in 0..1")?,
             "--head-chunk" => out.head_chunk = positive()?,
             "--weights" => out.weights = value.clone(),
             "--map" => out.map = Some(value.clone()),
@@ -381,6 +400,7 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("volume") => parse(&args[1..]).and_then(volume_command),
         Some("embed") => parse(&args[1..]).and_then(embed_command),
+        Some("train") => parse(&args[1..]).and_then(train::train_command),
         _ => Err(USAGE.to_string()),
     };
     if let Err(e) = result {

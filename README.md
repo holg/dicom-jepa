@@ -4,7 +4,8 @@ DICOM volumes into JEPA encoders, in Rust. No Python anywhere: DICOM is read
 with [dicom-rs](https://github.com/Enet4/dicom-rs), tensors run on
 [Burn](https://burn.dev) (Metal, Vulkan/DX12/WebGPU, or CPU).
 
-Status: a smoke test. It proves the path from a DICOM study to an embedding
+Status: a smoke test. It proves the path from a DICOM study to an embedding,
+and to a training step,
 runs end to end and says what it costs; it is not a trained medical model
 and not a diagnostic tool.
 
@@ -35,12 +36,22 @@ clip, the memory pool, and how embeddings relate along the scan axis.
 `--map out.png` runs every tubelet and writes the position-by-position
 similarity matrix.
 
+`dicom-jepa train <folder | study.zip>` fits **MiniJepa3D**, a small JEPA
+(context encoder, predictor, exponential-moving-average target encoder,
+about 3.1 M parameters) on the stacks of one study. Tubelets of
+16 x 128 x 128 become 512 tokens; one 6 x 6 x 6 block of tokens is hidden
+and predicted in latent space with an L1 loss. One stack is held out. The
+run reports the loss, the spread of the target embeddings (the collapse
+monitor), and how the held-out stack's embeddings relate along the scan
+axis before and after.
+
 ## Run it
 
 ```sh
 scripts/fetch-weights.sh          # 1.3 GB into tmp/weights/, not committed
 cargo run --release -- volume path/to/study
 cargo run --release -- embed  path/to/study --map tmp/zsim.png
+cargo run --release -- train  path/to/study --steps 300
 /usr/bin/time -l target/release/dicom-jepa embed path/to/study   # peak memory on macOS
 ```
 
@@ -68,6 +79,25 @@ that Instance Number order is the reverse of position order, and that the
 Embeddings of frame pairs 5 mm apart have a mean cosine of +0.79 after
 centring, falling steadily to about -0.7 at 400 mm: position along the body
 is the dominant structure, with no training on CT.
+
+### MiniJepa3D, 300 steps
+
+Same study and machine: trained on the non-contrast stack and the first
+contrast pass (454 distinct tubelet start positions), the second contrast
+pass held out. Batch 16, 81 s in all, 3.7 steps per second.
+
+| | start | step 100 | step 299 |
+|---|---|---|---|
+| Latent L1 loss | 0.92 | 0.23 | 0.29 |
+| Target embedding spread | 0.60 | 0.33 | 0.50 |
+
+The loss falls and the spread dips, then recovers: no collapse. On the
+held-out stack the variance across positions doubles (0.005 to 0.010) and
+the cosine between positions 80 mm apart drops from +0.21 to +0.08 while
+neighbours at 5 mm stay at +0.9. That is a loop that learns, on one
+patient, in 81 seconds. It is not evidence of a useful encoder: an
+untrained encoder with fixed position embeddings already scores +0.88 for
+neighbours, and train and held-out stacks are the same anatomy.
 
 ## What is not verified
 

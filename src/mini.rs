@@ -1,0 +1,373 @@
+//! MiniJepa3D: a small joint-embedding predictive architecture over CT
+//! tubelets, trainable on one study in minutes.
+//!
+//! It exists to prove the training loop, not to produce a useful encoder:
+//! DICOM -> HU -> window -> tubelet -> 3-D patches -> context encoder,
+//! predictor and an exponential-moving-average target encoder, with the
+//! loss in latent space.
+//!
+//! One step:
+//!
+//! 1. cut a batch of tubelets into 3-D patches (tokens);
+//! 2. hide one 3-D block of tokens, the same block for the whole batch;
+//! 3. the context encoder sees only the visible tokens;
+//! 4. the predictor gets the encoded context plus one mask token per hidden
+//!    position and predicts the hidden tokens' embeddings;
+//! 5. the target is what the target encoder makes of the *whole* tubelet at
+//!    those positions, normalised per token, no gradient;
+//! 6. L1 loss; AdamW on encoder and predictor; the target encoder moves a
+//!    small step towards the context encoder.
+
+use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
+use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::tensor::activation::{gelu, softmax};
+use burn::tensor::{Device, Distribution, Int, Tensor, TensorData};
+
+/// Sizes. Token grids are `frames / tubelet` deep and `image / patch` wide.
+#[derive(Debug, Clone, Copy)]
+pub struct MiniConfig {
+    pub frames: usize,
+    pub image: usize,
+    pub tubelet: usize,
+    pub patch: usize,
+    pub width: usize,
+    pub depth: usize,
+    pub heads: usize,
+    pub predictor_width: usize,
+    pub predictor_depth: usize,
+    /// The hidden block, in tokens: (deep, high, wide).
+    pub mask: (usize, usize, usize),
+}
+
+impl MiniConfig {
+    /// ViT-Tiny proportions on 16 x 128 x 128 tubelets: 512 tokens.
+    pub const DEFAULT: MiniConfig = MiniConfig {
+        frames: 16,
+        image: 128,
+        tubelet: 2,
+        patch: 16,
+        width: 192,
+        depth: 6,
+        heads: 3,
+        predictor_width: 96,
+        predictor_depth: 3,
+        mask: (6, 6, 6),
+    };
+
+    /// Token grid as (deep, high, wide).
+    pub fn grid(&self) -> (usize, usize, usize) {
+        (self.frames / self.tubelet, self.image / self.patch, self.image / self.patch)
+    }
+
+    pub fn tokens(&self) -> usize {
+        let (d, h, w) = self.grid();
+        d * h * w
+    }
+
+    pub fn patch_len(&self) -> usize {
+        self.tubelet * self.patch * self.patch
+    }
+}
+
+#[derive(Module, Debug)]
+pub struct Block {
+    norm1: LayerNorm,
+    query: Linear,
+    key: Linear,
+    value: Linear,
+    proj: Linear,
+    norm2: LayerNorm,
+    fc1: Linear,
+    fc2: Linear,
+}
+
+impl Block {
+    fn new(width: usize, device: &Device) -> Block {
+        let linear = |i, o| LinearConfig::new(i, o).init(device);
+        Block {
+            norm1: LayerNormConfig::new(width).init(device),
+            query: linear(width, width),
+            key: linear(width, width),
+            value: linear(width, width),
+            proj: linear(width, width),
+            norm2: LayerNormConfig::new(width).init(device),
+            fc1: linear(width, width * 4),
+            fc2: linear(width * 4, width),
+        }
+    }
+
+    /// `[batch, tokens, width]` in and out.
+    fn forward(&self, x: Tensor<3>, heads: usize) -> Tensor<3> {
+        let [batch, tokens, width] = x.dims();
+        let head = width / heads;
+        let y = self.norm1.forward(x.clone());
+        let split = |t: Tensor<3>| t.reshape([batch, tokens, heads, head]).swap_dims(1, 2);
+        let q = split(self.query.forward(y.clone()));
+        let k = split(self.key.forward(y.clone()));
+        let v = split(self.value.forward(y));
+        let weights = softmax(q.matmul(k.swap_dims(2, 3)) * (head as f32).powf(-0.5), 3);
+        let y = weights.matmul(v).swap_dims(1, 2).reshape([batch, tokens, width]);
+        let x = x + self.proj.forward(y);
+        let y = self.fc2.forward(gelu(self.fc1.forward(self.norm2.forward(x.clone()))));
+        x + y
+    }
+}
+
+/// Patches to embeddings. Positions are added by the caller, so the same
+/// encoder runs on all tokens (target) or on a subset (context).
+#[derive(Module, Debug)]
+pub struct Encoder {
+    embed: Linear,
+    blocks: Vec<Block>,
+    norm: LayerNorm,
+}
+
+impl Encoder {
+    pub fn new(c: &MiniConfig, device: &Device) -> Encoder {
+        Encoder {
+            embed: LinearConfig::new(c.patch_len(), c.width).init(device),
+            blocks: (0..c.depth).map(|_| Block::new(c.width, device)).collect(),
+            norm: LayerNormConfig::new(c.width).init(device),
+        }
+    }
+
+    /// `patches` is `[batch, tokens, patch_len]`, `positions` is
+    /// `[1, tokens, width]`; `keep` selects tokens before the blocks.
+    pub fn forward(&self, patches: Tensor<3>, positions: Tensor<3>, keep: Option<Tensor<1, Int>>, heads: usize) -> Tensor<3> {
+        let mut x = self.embed.forward(patches) + positions;
+        if let Some(keep) = keep {
+            x = x.select(1, keep);
+        }
+        for block in &self.blocks {
+            x = block.forward(x, heads);
+        }
+        self.norm.forward(x)
+    }
+}
+
+#[derive(Module, Debug)]
+pub struct Predictor {
+    input: Linear,
+    mask_token: Param<Tensor<3>>,
+    blocks: Vec<Block>,
+    norm: LayerNorm,
+    output: Linear,
+}
+
+impl Predictor {
+    pub fn new(c: &MiniConfig, device: &Device) -> Predictor {
+        Predictor {
+            input: LinearConfig::new(c.width, c.predictor_width).init(device),
+            mask_token: Param::from_tensor(Tensor::random(
+                [1, 1, c.predictor_width],
+                Distribution::Normal(0.0, 0.02),
+                device,
+            )),
+            blocks: (0..c.predictor_depth)
+                .map(|_| Block::new(c.predictor_width, device))
+                .collect(),
+            norm: LayerNormConfig::new(c.predictor_width).init(device),
+            output: LinearConfig::new(c.predictor_width, c.width).init(device),
+        }
+    }
+
+    /// `context` is the encoded visible tokens; `positions` is `[1, tokens,
+    /// predictor_width]`. Returns predictions for the hidden tokens, `[batch,
+    /// hidden, width]`.
+    pub fn forward(&self, context: Tensor<3>, positions: Tensor<3>, visible: Tensor<1, Int>, hidden: Tensor<1, Int>, heads: usize) -> Tensor<3> {
+        let [batch, seen, _] = context.dims();
+        let [_, _, width] = positions.dims();
+        let [count] = hidden.dims();
+        let context = self.input.forward(context) + positions.clone().select(1, visible);
+        let queries = self.mask_token.val().expand([batch, count, width]) + positions.select(1, hidden);
+        let mut x = Tensor::cat(vec![context, queries], 1);
+        for block in &self.blocks {
+            x = block.forward(x, heads);
+        }
+        let x = self.norm.forward(x).slice([0..batch, seen..seen + count, 0..width]);
+        self.output.forward(x)
+    }
+}
+
+/// What the optimizer trains. The target encoder lives outside it.
+#[derive(Module, Debug)]
+pub struct MiniJepa {
+    pub encoder: Encoder,
+    pub predictor: Predictor,
+}
+
+/// Fixed sine-cosine position embeddings over a 3-D token grid, `[1, tokens,
+/// width]`: a third of the width per axis, rounded down to even, zero padded.
+pub fn positions(c: &MiniConfig, width: usize, device: &Device) -> Tensor<3> {
+    let (_, gh, gw) = c.grid();
+    let axis = 2 * ((width / 3) / 2);
+    let half = axis / 2;
+    let mut data = vec![0f32; c.tokens() * width];
+    for id in 0..c.tokens() {
+        let at = [id / (gh * gw), id % (gh * gw) / gw, id % gw];
+        for (a, pos) in at.iter().enumerate() {
+            for j in 0..half {
+                let angle = *pos as f32 / 10000f32.powf(j as f32 / half as f32);
+                data[id * width + a * axis + j] = angle.sin();
+                data[id * width + a * axis + half + j] = angle.cos();
+            }
+        }
+    }
+    Tensor::from_data(TensorData::new(data, [1, c.tokens(), width]), device)
+}
+
+/// Token ids of one 3-D block at `corner`, and of everything else.
+pub fn block_mask(c: &MiniConfig, corner: (usize, usize, usize)) -> (Vec<i64>, Vec<i64>) {
+    let (gd, gh, gw) = c.grid();
+    let (md, mh, mw) = c.mask;
+    let (mut visible, mut hidden) = (Vec::new(), Vec::new());
+    for d in 0..gd {
+        for h in 0..gh {
+            for w in 0..gw {
+                let inside = (corner.0..corner.0 + md).contains(&d)
+                    && (corner.1..corner.1 + mh).contains(&h)
+                    && (corner.2..corner.2 + mw).contains(&w);
+                let id = (d * gh * gw + h * gw + w) as i64;
+                if inside { hidden.push(id) } else { visible.push(id) }
+            }
+        }
+    }
+    (visible, hidden)
+}
+
+/// Cut one tubelet (`frames * image * image` values, frame by frame) into
+/// flattened patches, token order deep, high, wide; appended to `out`.
+pub fn patchify(clip: &[f32], c: &MiniConfig, mean: f32, std: f32, out: &mut Vec<f32>) {
+    let (gd, gh, gw) = c.grid();
+    let (p, s) = (c.patch, c.image);
+    for d in 0..gd {
+        for h in 0..gh {
+            for w in 0..gw {
+                for kt in 0..c.tubelet {
+                    let frame = &clip[(d * c.tubelet + kt) * s * s..];
+                    for ky in 0..p {
+                        let row = (h * p + ky) * s + w * p;
+                        out.extend(frame[row..row + p].iter().map(|v| (v - mean) / std));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Normalise each token to zero mean and unit variance over its width, so
+/// the target cannot be matched by shrinking everything towards a constant.
+pub fn normalise_tokens(x: Tensor<3>) -> Tensor<3> {
+    let centred = x.clone() - x.mean_dim(2);
+    let variance = (centred.clone() * centred.clone()).mean_dim(2);
+    centred / (variance + 1e-6).sqrt()
+}
+
+/// Every float parameter of a module, flattened, in visiting order.
+struct Collect(Vec<Tensor<1>>);
+
+impl ModuleVisitor for Collect {
+    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+        let value = param.val().detach();
+        let n = value.shape().num_elements();
+        self.0.push(value.reshape([n]));
+    }
+}
+
+/// `target = momentum * target + (1 - momentum) * online`, parameter by
+/// parameter in visiting order.
+struct Blend {
+    online: std::vec::IntoIter<Tensor<1>>,
+    momentum: f32,
+}
+
+impl ModuleMapper for Blend {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let Some(online) = self.online.next() else {
+            return param;
+        };
+        let momentum = self.momentum;
+        param.map(|target| {
+            let dims = target.dims();
+            (target * momentum + online.reshape(dims) * (1.0 - momentum)).detach()
+        })
+    }
+}
+
+/// Move the target encoder a step towards the online encoder.
+pub fn ema_update(target: Encoder, online: &Encoder, momentum: f32) -> Encoder {
+    let mut collect = Collect(Vec::new());
+    online.visit(&mut collect);
+    target.map(&mut Blend {
+        online: collect.0.into_iter(),
+        momentum,
+    })
+}
+
+/// A small deterministic generator, so a run is repeatable from its seed.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_partitions_the_grid() {
+        let c = MiniConfig::DEFAULT;
+        let (visible, hidden) = block_mask(&c, (1, 2, 0));
+        assert_eq!(hidden.len(), 6 * 6 * 6);
+        assert_eq!(visible.len() + hidden.len(), c.tokens());
+        assert!(hidden.contains(&((1 * 64 + 2 * 8) as i64)));
+        assert!(visible.contains(&0));
+    }
+
+    #[test]
+    fn patches_follow_token_order() {
+        let c = MiniConfig { frames: 2, image: 4, tubelet: 2, patch: 2, ..MiniConfig::DEFAULT };
+        let clip: Vec<f32> = (0..32).map(|v| v as f32).collect();
+        let mut out = Vec::new();
+        patchify(&clip, &c, 0.0, 1.0, &mut out);
+        assert_eq!(out.len(), c.tokens() * c.patch_len());
+        // Token 1 is the top-right 2x2 block of both frames.
+        assert_eq!(&out[8..16], &[2.0, 3.0, 6.0, 7.0, 18.0, 19.0, 22.0, 23.0]);
+    }
+}
+
+#[cfg(test)]
+mod ema_tests {
+    use super::*;
+
+    fn sum(e: &Encoder) -> f32 {
+        let mut c = Collect(Vec::new());
+        e.visit(&mut c);
+        c.0.iter()
+            .map(|t| t.clone().abs().sum().into_data().try_to_vec::<f32>().unwrap()[0])
+            .sum()
+    }
+
+    #[test]
+    fn target_moves_towards_online() {
+        let device = crate::device().0.autodiff();
+        let c = MiniConfig { depth: 1, ..MiniConfig::DEFAULT };
+        let online = Encoder::new(&c, &device);
+        let target = Encoder::new(&c, &device).no_grad();
+        let mut collect = Collect(Vec::new());
+        online.visit(&mut collect);
+        assert_eq!(collect.0.len(), 2 + 16 + 2, "embed, one block, norm");
+        let before = sum(&target);
+        let same = ema_update(target.clone(), &online, 1.0);
+        assert!((sum(&same) - before).abs() < 1e-3);
+        let moved = ema_update(target, &online, 0.0);
+        assert!((sum(&moved) - sum(&online)).abs() < 1e-2, "momentum 0 copies the online encoder");
+        assert!((sum(&moved) - before).abs() > 1e-3);
+    }
+}
