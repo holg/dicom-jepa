@@ -1,0 +1,5 @@
+/target
+# Weights, studies and outputs: fetched or produced locally, never committed.
+/tmp/
+/samples/
+.DS_Store

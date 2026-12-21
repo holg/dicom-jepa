@@ -1,0 +1,390 @@
+//! `dicom-jepa`: DICOM volumes into JEPA encoders.
+//!
+//! * `dicom-jepa volume <study>` checks every series as a 3-D volume: slice
+//!   order, spacing, gaps, merged acquisitions, value range, tubelets.
+//! * `dicom-jepa embed <study>` pushes one stack through a frozen V-JEPA 2
+//!   encoder and reports shape, latency, memory and how the embeddings
+//!   relate along the scan axis.
+//!
+//! No unsafe code, no network access; weights and studies are local files.
+
+#![forbid(unsafe_code)]
+
+mod model;
+mod similarity;
+mod study;
+mod volume;
+mod weights;
+
+use burn::tensor::Device;
+use model::{Config, Encoder};
+use std::time::Instant;
+use study::{Stack, Study};
+use volume::{tubelets, Volume, Window};
+
+/// ImageNet statistics, from the checkpoint's `video_preprocessor_config.json`.
+const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+const STD: [f32; 3] = [0.229, 0.224, 0.225];
+
+const USAGE: &str = "usage:
+  dicom-jepa volume <folder | study.zip> [--series N] [--acquisition A] [--depth D] [--stride S] [--window W]
+  dicom-jepa embed  <folder | study.zip> [--series N] [--acquisition A] [--frames F] [--stride S] [--clips K]
+                    [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
+  W is soft, lung, bone or center,width in HU";
+
+fn device() -> (Device, &'static str) {
+    #[cfg(feature = "metal")]
+    return (Device::metal(Default::default()), "metal");
+    #[cfg(all(feature = "wgpu", not(feature = "metal")))]
+    return (Device::wgpu(Default::default()), "wgpu");
+    #[cfg(all(feature = "flex", not(any(feature = "metal", feature = "wgpu"))))]
+    return (Device::flex(), "flex (cpu)");
+}
+
+/// Command-line options, shared by the subcommands; each reads what it needs.
+struct Options {
+    study: String,
+    series: Option<i32>,
+    acquisition: Option<i32>,
+    depth: usize,
+    stride: Option<usize>,
+    clips: usize,
+    window: Window,
+    weights: String,
+    head_chunk: usize,
+    map: Option<String>,
+}
+
+fn parse(args: &[String]) -> Result<Options, String> {
+    let mut out = Options {
+        study: String::new(),
+        series: None,
+        acquisition: None,
+        depth: 16,
+        stride: None,
+        clips: 3,
+        window: Window::SOFT_TISSUE,
+        weights: "tmp/weights/vjepa2-vitl-fpc64-256.safetensors".into(),
+        head_chunk: 16,
+        map: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if !flag.starts_with('-') {
+            if !out.study.is_empty() {
+                return Err(format!("unexpected argument {flag}"));
+            }
+            out.study = flag.to_string();
+            i += 1;
+            continue;
+        }
+        let value = args.get(i + 1).ok_or_else(|| format!("{flag} needs a value"))?;
+        let positive = || -> Result<usize, String> {
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| format!("{flag} needs a positive integer"))
+        };
+        let number = || value.parse::<i32>().map_err(|_| format!("{flag} needs a number"));
+        match flag {
+            "--series" => out.series = Some(number()?),
+            "--acquisition" => out.acquisition = Some(number()?),
+            "--depth" | "--frames" => out.depth = positive()?,
+            "--stride" => out.stride = Some(positive()?),
+            "--clips" => out.clips = positive()?,
+            "--head-chunk" => out.head_chunk = positive()?,
+            "--weights" => out.weights = value.clone(),
+            "--map" => out.map = Some(value.clone()),
+            "--window" => {
+                out.window = Window::parse(value)
+                    .ok_or("bad --window: soft, lung, bone or center,width")?
+            }
+            _ => return Err(format!("unknown option {flag}")),
+        }
+        i += 2;
+    }
+    if out.study.is_empty() {
+        return Err(USAGE.into());
+    }
+    Ok(out)
+}
+
+/// The stack `--series`/`--acquisition` name, or the largest regular one
+/// with at least `min_slices`.
+fn select<'a>(stacks: &'a [Stack<'a>], options: &Options, min_slices: usize) -> Result<&'a Stack<'a>, String> {
+    let named = options.series.is_some() || options.acquisition.is_some();
+    stacks
+        .iter()
+        .filter(|s| s.slices.len() >= min_slices)
+        .filter(|s| {
+            if named {
+                options.series.is_none_or(|n| s.series.number == Some(n))
+                    && options.acquisition.is_none_or(|a| s.acquisition == Some(a))
+            } else {
+                s.geometry().problems().is_empty()
+            }
+        })
+        .max_by_key(|s| s.slices.len())
+        .ok_or_else(|| {
+            if named {
+                "no stack matches --series/--acquisition with enough slices".to_string()
+            } else {
+                "no stack with enough slices on a regular grid".to_string()
+            }
+        })
+}
+
+fn open(path: &str) -> Result<Study, String> {
+    let study = Study::open(path)?;
+    if study.series.is_empty() {
+        return Err(format!(
+            "{path}: no image series ({} file(s) skipped{})",
+            study.skipped.len(),
+            study
+                .skipped
+                .first()
+                .map(|(name, why)| format!("; first: {name}: {why}"))
+                .unwrap_or_default()
+        ));
+    }
+    Ok(study)
+}
+
+fn volume_command(options: Options) -> Result<(), String> {
+    let study = open(&options.study)?;
+    let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
+    for series in &study.series {
+        let parts = series.stacks();
+        if parts.len() > 1 {
+            println!(
+                "series {} holds {} acquisitions over the same positions: split",
+                series.label(),
+                parts.len()
+            );
+        }
+    }
+    for stack in &stacks {
+        let g = stack.geometry();
+        println!("stack {}", stack.label());
+        println!("  grid        {} x {} x {}", g.cols, g.rows, g.slices);
+        match g.spacing {
+            Some((row, col)) => println!("  pixel       {col} x {row} mm"),
+            None => println!("  pixel       unknown"),
+        }
+        match g.step_mm {
+            Some((min, median, max)) => println!(
+                "  slice step  {median} mm (min {min}, max {max}); Slice Thickness {}",
+                g.thickness.map(|t| format!("{t} mm")).unwrap_or_else(|| "absent".into())
+            ),
+            None => println!("  slice step  unknown"),
+        }
+        if let Some(t) = g.tilt_deg {
+            println!("  tilt        {t:.2} degrees");
+        }
+        println!(
+            "  order       by position; Instance Number: {}; file name: {}",
+            g.instance_number_order.label(),
+            g.file_name_order.label()
+        );
+        println!(
+            "  rescale     slope {} intercept {}{}",
+            g.rescale.0,
+            g.rescale.1,
+            if g.mixed_rescale > 0 { " (varies by slice; applied per slice)" } else { "" }
+        );
+        for p in g.problems() {
+            println!("  PROBLEM     {p}");
+        }
+    }
+    for (name, why) in study.skipped.iter().take(5) {
+        println!("skipped {name}: {why}");
+    }
+
+    let stack = select(&stacks, &options, 2)?;
+    let started = Instant::now();
+    let volume = Volume::load(&study, stack)?;
+    let (lo, hi) = volume.range();
+    println!("volume {}", stack.label());
+    println!(
+        "  decoded     {} voxels, {:.0} MB as f32, {:.1} s",
+        volume.data.len(),
+        volume.data.len() as f64 * 4.0 / 1e6,
+        started.elapsed().as_secs_f64()
+    );
+    println!("  values      {lo} .. {hi} (modality units; HU for CT)");
+    println!(
+        "  air         {:.1}% of voxels at or below -900",
+        volume.fraction_at_or_below(-900.0) * 100.0
+    );
+    let w = options.window;
+    let (floor, ceiling) = (w.center - w.width / 2.0, w.center + w.width / 2.0);
+    println!(
+        "  window      {floor} .. {ceiling} -> 0..1; {:.1}% clamped low, {:.1}% clamped high",
+        volume.fraction_at_or_below(floor) * 100.0,
+        (1.0 - volume.fraction_at_or_below(ceiling)) * 100.0
+    );
+    let stride = options.stride.unwrap_or(options.depth);
+    let cuts = tubelets(volume.depth, options.depth, stride);
+    println!(
+        "  tubelets    {} of depth {}, stride {stride}; {} slice(s) left over at the end",
+        cuts.len(),
+        options.depth,
+        volume.depth - cuts.last().map_or(0, |r| r.end)
+    );
+    let problems = stack.geometry().problems();
+    if !problems.is_empty() {
+        return Err(format!("stack {} is not a regular grid", stack.label()));
+    }
+    Ok(())
+}
+
+fn embed_command(options: Options) -> Result<(), String> {
+    let config = Config::VIT_L_256;
+    let frames = options.depth;
+    if frames % config.tubelet != 0 {
+        return Err(format!("--frames must be a multiple of {}", config.tubelet));
+    }
+    let study = open(&options.study)?;
+    let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
+    let stack = select(&stacks, &options, frames)?;
+    let g = stack.geometry();
+    println!("stack       {}", stack.label());
+    if let Some((x, y, z)) = g.voxel_mm() {
+        println!("voxel       {x} x {y} x {z} mm");
+    }
+    let problems = g.problems();
+    for p in &problems {
+        println!("PROBLEM     {p}");
+    }
+    if !problems.is_empty() {
+        return Err("the stack is not a regular grid; its tubelets would mix positions".into());
+    }
+
+    let started = Instant::now();
+    let volume = Volume::load(&study, stack)?;
+    let (lo, hi) = volume.range();
+    println!(
+        "volume      {} x {} x {}, {lo} .. {hi} HU, decoded in {:.1} s",
+        volume.cols,
+        volume.rows,
+        volume.depth,
+        started.elapsed().as_secs_f64()
+    );
+    let stride = options.stride.unwrap_or(frames);
+    let cuts = tubelets(volume.depth, frames, stride);
+    let wanted = if options.map.is_some() { cuts.len() } else { options.clips };
+    // Spread the clips over the volume rather than taking neighbours only.
+    let picks: Vec<usize> = match wanted.min(cuts.len()) {
+        0 => return Err("the stack is shorter than one tubelet".into()),
+        1 => vec![cuts.len() / 2],
+        n => (0..n).map(|i| i * (cuts.len() - 1) / (n - 1)).collect(),
+    };
+    println!(
+        "tubelets    {} of {frames} slices, stride {stride}; running {}",
+        cuts.len(),
+        picks.len()
+    );
+
+    let (device, backend) = device();
+    let started = Instant::now();
+    let mut checkpoint = weights::Checkpoint::open(&options.weights)
+        .map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
+    let encoder = Encoder::load(&mut checkpoint, config, &device)?;
+    device.sync().map_err(|e| format!("{e:?}"))?;
+    println!(
+        "encoder     V-JEPA 2 ViT-L/16, {} layers, on {backend}; weights loaded in {:.1} s",
+        config.layers,
+        started.elapsed().as_secs_f64()
+    );
+    println!(
+        "input       {frames} frames x {}x{} -> {} tokens of {}",
+        config.image,
+        config.image,
+        config.tokens(frames),
+        config.hidden
+    );
+
+    // One embedding per frame pair: the mean of its grid of tokens.
+    let per_position = config.grid() * config.grid();
+    let mut rows = Vec::new();
+    let mut seconds_total = 0.0;
+    for (run, pick) in picks.iter().enumerate() {
+        let range = cuts[*pick].clone();
+        let clip = volume.tubelet(range.clone(), options.window, config.image);
+        let started = Instant::now();
+        let out = encoder.forward(&clip, frames, MEAN, STD, options.head_chunk);
+        let dims = out.dims();
+        let values: Vec<f32> = out
+            .into_data()
+            .try_to_vec()
+            .map_err(|e| format!("reading the embeddings back: {e:?}"))?;
+        let seconds = started.elapsed().as_secs_f64();
+        if run > 0 {
+            seconds_total += seconds;
+        }
+        let finite = values.iter().all(|v| v.is_finite());
+        if picks.len() <= 8 || run == 0 || !finite {
+            let mean = values.iter().sum::<f32>() / values.len() as f32;
+            let std = (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt();
+            println!(
+                "clip {run:<6} slices {}..{}: embeddings {dims:?}, {seconds:.2} s{}, mean {mean:.4}, std {std:.4}",
+                range.start,
+                range.end,
+                if run == 0 { " (includes shader compilation)" } else { "" },
+            );
+        }
+        if !finite {
+            return Err("the encoder produced NaN or infinite values".into());
+        }
+        for (pair, tokens) in values.chunks_exact(per_position * dims[1]).enumerate() {
+            let mut centre = vec![0f32; dims[1]];
+            for token in tokens.chunks_exact(dims[1]) {
+                for (c, v) in centre.iter_mut().zip(token) {
+                    *c += v / per_position as f32;
+                }
+            }
+            // The frame index inside the clip leaves its own mark on the
+            // embedding; grouping by it lets the analysis remove that.
+            rows.push(similarity::Row {
+                slice: range.start + pair * config.tubelet,
+                group: pair,
+                values: centre,
+            });
+        }
+    }
+    if picks.len() > 1 {
+        println!(
+            "latency     {:.2} s per clip after the first ({} clips)",
+            seconds_total / (picks.len() - 1) as f64,
+            picks.len()
+        );
+    }
+    if let Some(usage) = device.memory_pool_usage() {
+        println!(
+            "memory pool {:.0} MB in use, {:.0} MB reserved",
+            usage.bytes_in_use as f64 / 1e6,
+            usage.bytes_reserved as f64 / 1e6
+        );
+    }
+    let report = similarity::analyse(rows);
+    report.print(g.step_mm.map_or(1.0, |(_, median, _)| median), 10);
+    if let Some(path) = &options.map {
+        report.write_png(path)?;
+    }
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("volume") => parse(&args[1..]).and_then(volume_command),
+        Some("embed") => parse(&args[1..]).and_then(embed_command),
+        _ => Err(USAGE.to_string()),
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
