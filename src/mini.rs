@@ -245,14 +245,16 @@ pub fn block_mask(c: &MiniConfig, corner: (usize, usize, usize)) -> (Vec<i64>, V
 
 /// Cut one tubelet (`frames * channels * image * image` values, frame by
 /// frame, each frame one plane per channel) into flattened patches, token
-/// order deep, high, wide; appended to `out`.
-pub fn patchify(clip: &[f32], c: &MiniConfig, mean: f32, std: f32, out: &mut Vec<f32>) {
+/// order deep, high, wide; appended to `out`. `stats` holds one mean and
+/// standard deviation per channel.
+pub fn patchify(clip: &[f32], c: &MiniConfig, stats: &[(f32, f32)], out: &mut Vec<f32>) {
     let (gd, gh, gw) = c.grid();
     let (p, s) = (c.patch, c.image);
     for d in 0..gd {
         for h in 0..gh {
             for w in 0..gw {
                 for channel in 0..c.channels {
+                    let (mean, std) = stats[channel];
                     for kt in 0..c.tubelet {
                         let frame = &clip[((d * c.tubelet + kt) * c.channels + channel) * s * s..];
                         for ky in 0..p {
@@ -373,7 +375,8 @@ impl ModuleMapper for Fill {
 #[derive(Debug, Clone)]
 pub struct Saved {
     pub config: MiniConfig,
-    pub stats: (f32, f32),
+    /// Mean and standard deviation of the input, one pair per channel.
+    pub stats: Vec<(f32, f32)>,
     /// One window per input channel.
     pub windows: Vec<crate::volume::Window>,
 }
@@ -404,8 +407,8 @@ pub fn save_encoder(encoder: &Encoder, saved: &Saved, notes: &[(&str, String)], 
         ("width", c.width.to_string()),
         ("depth", c.depth.to_string()),
         ("heads", c.heads.to_string()),
-        ("input_mean", saved.stats.0.to_string()),
-        ("input_std", saved.stats.1.to_string()),
+        ("input_mean", saved.stats.iter().map(|s| s.0.to_string()).collect::<Vec<_>>().join(" ")),
+        ("input_std", saved.stats.iter().map(|s| s.1.to_string()).collect::<Vec<_>>().join(" ")),
         ("channels", c.channels.to_string()),
         (
             "windows",
@@ -445,6 +448,21 @@ pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), Str
     if windows.is_empty() || windows.len() > 8 {
         return Err(format!("{path}: {} windows", windows.len()));
     }
+    // One value per channel; a single value (files written before the
+    // statistics were per channel) holds for every channel.
+    let reals = |key: &str| -> Result<Vec<f32>, String> {
+        let values = field(key)?
+            .split_whitespace()
+            .map(|v| v.parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| format!("{path}: bad {key}"))?;
+        match values.len() {
+            1 => Ok(vec![values[0]; windows.len()]),
+            n if n == windows.len() => Ok(values),
+            n => Err(format!("{path}: {n} values of {key} for {} channels", windows.len())),
+        }
+    };
+    let stats: Vec<(f32, f32)> = reals("input_mean")?.into_iter().zip(reals("input_std")?).collect();
     let saved = Saved {
         config: MiniConfig {
             channels: windows.len(),
@@ -457,7 +475,7 @@ pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), Str
             heads: size("heads")?,
             ..MiniConfig::DEFAULT
         },
-        stats: (real("input_mean")?, real("input_std")?),
+        stats,
         windows,
     };
     let c = &saved.config;
@@ -505,7 +523,7 @@ mod channel_tests {
             .flat_map(|frame| (0..2).flat_map(move |channel| (0..4).map(move |i| (channel * 100 + frame * 10 + i) as f32)))
             .collect();
         let mut out = Vec::new();
-        patchify(&clip, &c, 0.0, 1.0, &mut out);
+        patchify(&clip, &c, &vec![(0.0, 1.0); c.channels], &mut out);
         // Channel 0 of both frames, then channel 1 of both frames.
         assert_eq!(
             out,
@@ -517,7 +535,7 @@ mod channel_tests {
         let encoder = Encoder::new(&c, &device);
         let saved = Saved {
             config: c,
-            stats: (0.25, 0.5),
+            stats: vec![(0.25, 0.5), (0.75, 0.125)],
             windows: vec![crate::volume::Window::SOFT_TISSUE, crate::volume::Window::LUNG],
         };
         let dir = std::env::temp_dir().join(format!("dicom-jepa-mini-{}", std::process::id()));
@@ -586,7 +604,7 @@ mod tests {
         let c = MiniConfig { frames: 2, image: 4, tubelet: 2, patch: 2, ..MiniConfig::DEFAULT };
         let clip: Vec<f32> = (0..32).map(|v| v as f32).collect();
         let mut out = Vec::new();
-        patchify(&clip, &c, 0.0, 1.0, &mut out);
+        patchify(&clip, &c, &vec![(0.0, 1.0); c.channels], &mut out);
         assert_eq!(out.len(), c.tokens() * c.patch_len());
         // Token 1 is the top-right 2x2 block of both frames.
         assert_eq!(&out[8..16], &[2.0, 3.0, 6.0, 7.0, 18.0, 19.0, 22.0, 23.0]);

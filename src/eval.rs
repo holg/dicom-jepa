@@ -30,13 +30,13 @@ use std::time::Instant;
 struct Mini {
     encoder: Encoder,
     c: MiniConfig,
-    stats: (f32, f32),
+    stats: Vec<(f32, f32)>,
     pos: Tensor<3>,
     device: Device,
 }
 
 impl Mini {
-    fn new(encoder: Encoder, c: MiniConfig, stats: (f32, f32), device: &Device) -> Mini {
+    fn new(encoder: Encoder, c: MiniConfig, stats: Vec<(f32, f32)>, device: &Device) -> Mini {
         Mini { encoder, c, stats, pos: positions(&c, c.width, device), device: device.clone() }
     }
 
@@ -49,7 +49,7 @@ impl Mini {
         for batch in cuts.chunks(16) {
             let mut patches = Vec::with_capacity(batch.len() * c.tokens() * c.patch_len());
             for cut in batch {
-                patchify(&data[cut.start * frame..cut.end * frame], c, self.stats.0, self.stats.1, &mut patches);
+                patchify(&data[cut.start * frame..cut.end * frame], c, &self.stats, &mut patches);
             }
             let input = Tensor::<3>::from_data(
                 TensorData::new(patches, [batch.len(), c.tokens(), c.patch_len()]),
@@ -103,8 +103,8 @@ fn encoders(options: &Options, device: &Device) -> Result<(Mini, Mini, crate::mi
         saved.windows.iter().map(|w| format!("window {}/{} HU", w.center, w.width)).collect::<Vec<_>>().join(", ")
     );
     Ok((
-        Mini::new(random, saved.config, saved.stats, device),
-        Mini::new(encoder, saved.config, saved.stats, device),
+        Mini::new(random, saved.config, saved.stats.clone(), device),
+        Mini::new(encoder, saved.config, saved.stats.clone(), device),
         saved.clone(),
     ))
 }
@@ -317,12 +317,55 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
         held_out.len(),
         extents.join(" ")
     );
-    for (name, model) in [("random init", &random), ("trained", &trained)] {
+    // Frozen V-JEPA 2 on the same clips, from the soft-tissue window at its
+    // own image size; one embedding per clip, the mean of its tokens.
+    let vjepa: Option<Vec<Vec<Vec<f32>>>> = match &options.vjepa {
+        Some(path) => {
+            let mut checkpoint = weights::Checkpoint::open(path)
+                .map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
+            let config = model::Config::VIT_L_256;
+            let encoder = model::Encoder::load(&mut checkpoint, config, &device)?;
+            let folders = patient_folders(&options.study)?;
+            let frame = config.image * config.image;
+            let mut all = Vec::new();
+            for patient in &held_out {
+                let name = patient.prepared.label.as_str();
+                let folder = folders
+                    .iter()
+                    .find(|f| f.file_name().and_then(|n| n.to_str()) == Some(name))
+                    .ok_or_else(|| format!("{name}: folder not found again"))?;
+                let data = load_patient(folder, &options, &c, Some(config.image))?
+                    .large
+                    .ok_or_else(|| format!("{name}: no stack at {} pixels", config.image))?;
+                let mut embeddings = Vec::new();
+                for cut in tubelets(patient.prepared.depth, c.frames, stride) {
+                    let out = encoder.forward(&data[cut.start * frame..cut.end * frame], c.frames, MEAN, STD, options.head_chunk);
+                    let values: Vec<f32> = out.mean_dim(0).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?;
+                    if values.iter().any(|v| !v.is_finite()) {
+                        return Err("V-JEPA 2 produced NaN or infinite values".into());
+                    }
+                    embeddings.push(values);
+                }
+                all.push(embeddings);
+            }
+            Some(all)
+        }
+        None => None,
+    };
+    let mut models = vec![("random init", Some(&random)), ("trained", Some(&trained))];
+    if vjepa.is_some() {
+        models.push(("V-JEPA 2", None));
+    }
+    for (name, model) in models {
         let (mut by_height, mut by_apex) = (Vec::new(), Vec::new());
-        for (patient, lungs) in held_out.iter().zip(&lungs) {
+        for (index, (patient, lungs)) in held_out.iter().zip(&lungs).enumerate() {
             let depth = patient.prepared.depth;
             let cuts = tubelets(depth, c.frames, stride);
-            let embeddings = pooled(&model.tokens(&patient.prepared.data, &cuts)?, c.tokens(), c.width);
+            let embeddings = match (model, &vjepa) {
+                (Some(model), _) => pooled(&model.tokens(&patient.prepared.data, &cuts)?, c.tokens(), c.width),
+                (None, Some(all)) => all[index].clone(),
+                (None, None) => unreachable!(),
+            };
             by_height.push(cuts.iter().map(|cut| height(cut, depth)).zip(embeddings.iter().cloned()).collect::<Vec<_>>());
             if let Some(lungs) = lungs {
                 by_apex.push(cuts.iter().map(|cut| below_apex(patient, lungs, cut)).zip(embeddings).collect::<Vec<_>>());

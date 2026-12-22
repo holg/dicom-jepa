@@ -49,12 +49,12 @@ fn scalar(t: Tensor<1>) -> Result<f32, String> {
 
 /// Embed the held-out stack with `encoder`, one embedding per token layer
 /// along the scan axis.
-fn evaluate(encoder: &Encoder, stack: &Prepared, c: &MiniConfig, stats: (f32, f32), pos: &Tensor<3>, device: &Device) -> Result<Report, String> {
+fn evaluate(encoder: &Encoder, stack: &Prepared, c: &MiniConfig, stats: &[(f32, f32)], pos: &Tensor<3>, device: &Device) -> Result<Report, String> {
     let frame = c.frame_len();
     let cuts = tubelets(stack.depth, c.frames, c.frames);
     let mut patches = Vec::new();
     for cut in &cuts {
-        patchify(&stack.data[cut.start * frame..cut.end * frame], c, stats.0, stats.1, &mut patches);
+        patchify(&stack.data[cut.start * frame..cut.end * frame], c, stats, &mut patches);
     }
     let input = Tensor::<3>::from_data(
         TensorData::new(patches, [cuts.len(), c.tokens(), c.patch_len()]),
@@ -312,16 +312,24 @@ pub fn train_command(options: Options) -> Result<(), String> {
         c.frames, c.image, c.image, step_mm
     );
 
-    // Input statistics from the training stacks only.
-    let count: usize = training.iter().map(|t| t.data.len()).sum();
-    let mean = training.iter().flat_map(|t| &t.data).map(|v| *v as f64).sum::<f64>() / count as f64;
-    let variance = training
-        .iter()
-        .flat_map(|t| &t.data)
-        .map(|v| (*v as f64 - mean).powi(2))
-        .sum::<f64>()
-        / count as f64;
-    let stats = (mean as f32, (variance.sqrt() as f32).max(1e-6));
+    // Input statistics from the training stacks only, one mean and standard
+    // deviation per channel: the windows differ a lot in how their values
+    // are spread.
+    let plane = c.image * c.image;
+    let channel = |k: usize| {
+        training.iter().flat_map(move |t| t.data.chunks_exact(plane).skip(k).step_by(c.channels)).flatten().map(|v| *v as f64)
+    };
+    let stats: Vec<(f32, f32)> = (0..c.channels)
+        .map(|k| {
+            let count = channel(k).count() as f64;
+            let mean = channel(k).sum::<f64>() / count;
+            let variance = channel(k).map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+            (mean as f32, (variance.sqrt() as f32).max(1e-6))
+        })
+        .collect();
+    for (window, (mean, std)) in windows.iter().zip(&stats) {
+        println!("input       window {}/{}: mean {mean:.4}, standard deviation {std:.4}", window.center, window.width);
+    }
 
     let (plain, backend) = device();
     let device = plain.autodiff();
@@ -361,7 +369,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
     );
 
     let evaluate_all = |encoder: &Encoder| -> Result<Vec<Report>, String> {
-        held_out.iter().map(|h| evaluate(encoder, h, &c, stats, &pos, &device)).collect()
+        held_out.iter().map(|h| evaluate(encoder, h, &c, &stats, &pos, &device)).collect()
     };
     let before = evaluate_all(&target)?;
 
@@ -388,7 +396,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
                     }
                 })
                 .ok_or("no training stack")?;
-            patchify(&stack.data[pick * frame..(pick + c.frames) * frame], &c, stats.0, stats.1, &mut patches);
+            patchify(&stack.data[pick * frame..(pick + c.frames) * frame], &c, &stats, &mut patches);
         }
         let patches = Tensor::<3>::from_data(
             TensorData::new(patches, [options.batch, c.tokens(), c.patch_len()]),

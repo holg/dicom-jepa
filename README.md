@@ -70,6 +70,7 @@ cargo run --release -- train  samples/idc/nsclc_radiomics --hold-out 16 --steps 
 cargo run --release -- align  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors
 cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors \
     --vjepa tmp/weights/vjepa2-vitl-fpc64-256.safetensors
+cargo test --release -- --ignored reference                 # the V-JEPA 2 port against reference values
 cargo run --release -- fetch  nsclc_radiomics --count 100   # see "Public data"
 /usr/bin/time -l target/release/dicom-jepa embed path/to/study   # peak memory on macOS
 ```
@@ -140,22 +141,28 @@ variance term of VICReg on the same tokens, without the covariance term.
 `train --windows soft+lung+bone` gives MiniJepa3D one input channel per
 window instead of the single `--window`. Up to eight of `soft`, `lung`,
 `bone` or `center,width`, joined by `+`. The windows are stored in the
-saved encoder, and `align` and `probe` read them from there. All channels
-share one input mean and standard deviation, which is a known weakness
-of the first measurements (see the timeline).
+saved encoder, and `align` and `probe` read them from there. Each channel
+has its own input mean and standard deviation, from the training stacks;
+the first three-window measurements in the timeline shared one pair.
 
 ```sh
 cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3000 \
     --sadl-weight 0.01 --save tmp/runs/enc-sadl.safetensors
 ```
 
-## What is not verified
+## What is verified, and what is not
 
-- The encoder is a port of the `transformers` implementation, checked by
-  reading, by tensor shapes against the checkpoint, and by how its
-  embeddings behave along the scan axis. **Its outputs have not been compared number for number with the
-  reference implementation.** Treat the embeddings as plausible, not as
-  certified V-JEPA 2 features, until that comparison exists.
+- The V-JEPA 2 encoder is a port of the `transformers` implementation.
+  Its output is compared with the reference on one synthetic clip of
+  16 x 256 x 256: relative error 1.7e-5 over all 2,048 x 1,024 values,
+  largest single difference 3e-3 on values with a standard deviation of
+  3, smallest cosine between matching tokens 0.99999997. The reference
+  values were produced once, outside this repository, with `transformers`
+  5.27.1 on PyTorch 2.16.0; a sample of them is in
+  [fixtures/](fixtures/vjepa2-vitl-fpc64-256.reference.txt) and
+  `cargo test --release -- --ignored reference` checks the port against
+  it (it needs the checkpoint). Other clip lengths and the predictor are
+  not covered.
 - Preprocessing differs from the video pipeline on purpose: the full field
   of view is resized to 256 x 256 (the reference resizes to 292 and
   centre-crops), and one grey channel is copied to three.

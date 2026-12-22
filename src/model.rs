@@ -277,3 +277,74 @@ fn rotary_tables(frames: usize, c: &Config, device: &Device) -> (Tensor<3>, Tens
         Tensor::from_data(TensorData::new(sin, [1, tokens, head]), device),
     )
 }
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    /// The port against the reference implementation, on the synthetic clip
+    /// described in the fixture. Needs the 1.3 GB checkpoint, so it only
+    /// runs on request: `cargo test --release -- --ignored reference`.
+    #[test]
+    #[ignore = "needs tmp/weights/vjepa2-vitl-fpc64-256.safetensors (scripts/fetch-weights.sh)"]
+    fn encoder_matches_the_reference_implementation() {
+        let path = std::env::var("DICOM_JEPA_VJEPA").unwrap_or("tmp/weights/vjepa2-vitl-fpc64-256.safetensors".into());
+        let (device, _) = crate::device();
+        let mut checkpoint = crate::weights::Checkpoint::open(&path).unwrap();
+        let config = Config::VIT_L_256;
+        let encoder = Encoder::load(&mut checkpoint, config, &device).unwrap();
+
+        let (frames, size) = (16usize, config.image);
+        let mut clip = Vec::with_capacity(frames * size * size);
+        for t in 0..frames {
+            for y in 0..size {
+                for x in 0..size {
+                    clip.push(((x * x + 3 * y + 17 * t * x + 5 * t * y) % 251) as f32 / 250.0);
+                }
+            }
+        }
+        let out = encoder.forward(&clip, frames, crate::MEAN, crate::STD, 4);
+        assert_eq!(out.dims(), [2048, config.hidden]);
+        let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
+        if let Ok(dump) = std::env::var("DICOM_JEPA_DUMP") {
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(dump, bytes).unwrap();
+        }
+
+        let n = values.len() as f64;
+        let mean = values.iter().map(|v| *v as f64).sum::<f64>() / n;
+        let squares = values.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+        let ours = [mean, (squares / n - mean * mean).sqrt(), squares.sqrt()];
+
+        let mut worst = 0f64;
+        let mut seen = 0;
+        for line in include_str!("../fixtures/vjepa2-vitl-fpc64-256.reference.txt").lines() {
+            let mut words = line.split_whitespace();
+            match words.next() {
+                Some("all") => {
+                    for (ours, theirs) in ours.iter().zip(words) {
+                        let theirs: f64 = theirs.parse().unwrap();
+                        println!("all: ours {ours:.6}, reference {theirs:.6}");
+                        assert!((ours - theirs).abs() <= 1e-4 * theirs.abs().max(1.0), "{ours} against {theirs}");
+                        seen += 1;
+                    }
+                }
+                Some("token") => {
+                    let token: usize = words.next().unwrap().parse().unwrap();
+                    for (i, theirs) in words.enumerate() {
+                        let theirs: f64 = theirs.parse().unwrap();
+                        let ours = values[token * config.hidden + i] as f64;
+                        worst = worst.max((ours - theirs).abs());
+                        seen += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        println!("largest difference over the listed token values: {worst:.2e}");
+        assert_eq!(seen, 3 + 64);
+        assert!(worst < TOLERANCE, "largest difference {worst}");
+    }
+
+    const TOLERANCE: f64 = 1e-3;
+}
