@@ -46,7 +46,7 @@ const USAGE: &str = "usage:
                                         [--momentum M] [--seed S] [--window W] [--map out.png]
                     [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q] [--var-weight V]
                     [--windows soft+lung+bone]   one input channel per window
-  dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors]
+  dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors] [--save-every N]
   dicom-jepa adapt  <folder of patient folders> --hold-out K [--steps N] [--batch B] [--lr R] [--momentum M] [--seed S]
                     [--lora-blocks N] [--lora-rank R] [--sadl-weight L] [--vjepa-windows soft+lung+bone]
                     [--weights file.safetensors] [--save lora.safetensors]   V-JEPA 2 with adapters, trained on CT
@@ -55,7 +55,7 @@ const USAGE: &str = "usage:
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
   dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
-                    [--scores dir/token-scores.tsv]
+                    [--scores dir/token-scores.tsv] [--only scan,windows,mask,heat,similar,match]
                     diagnostic pictures: the scan, the windows, the hidden block, each encoder's spectrum,
                     what it finds similar to one token, and which slab of B and C it matches to a slab of A
   W is soft, lung, bone or center,width in HU";
@@ -94,6 +94,8 @@ struct Options {
     hold_out: Option<usize>,
     /// Where `train` writes the target encoder.
     save: Option<String>,
+    /// `train`: also save the target encoder every this many steps.
+    save_every: Option<usize>,
     /// A MiniJepa3D encoder written by `train --save`.
     mini: Option<String>,
     /// V-JEPA 2 weights, to include that encoder in `probe`.
@@ -103,6 +105,8 @@ struct Options {
     patients: Vec<String>,
     /// `frames`: token scores written by `probe --out`.
     scores: Option<String>,
+    /// `frames`: the pictures to make; empty for all.
+    only: Vec<String>,
     /// Adapters for V-JEPA 2 written by `adapt`.
     vjepa_lora: Option<String>,
     /// `adapt`: how many of the encoder's last blocks get an adapter, and its rank.
@@ -149,10 +153,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
         seed: 1,
         hold_out: None,
         save: None,
+        save_every: None,
         mini: None,
         vjepa: None,
         out: None,
         scores: None,
+        only: Vec::new(),
         patients: Vec::new(),
         vjepa_lora: None,
         lora_blocks: 8,
@@ -201,10 +207,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--weights" => out.weights = value.clone(),
             "--map" => out.map = Some(value.clone()),
             "--save" => out.save = Some(value.clone()),
+            "--save-every" => out.save_every = Some(positive()?),
             "--mini" => out.mini = Some(value.clone()),
             "--vjepa" => out.vjepa = Some(value.clone()),
             "--out" => out.out = Some(value.clone()),
             "--scores" => out.scores = Some(value.clone()),
+            "--only" => out.only = value.split(',').map(String::from).collect(),
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--sadl-weight" => out.sadl_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--sadl-weight needs a number, 0 or more")?,

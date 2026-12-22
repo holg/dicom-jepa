@@ -390,6 +390,32 @@ pub fn train_command(options: Options) -> Result<(), String> {
     };
     let before = evaluate_all(&target)?;
 
+    // The target encoder as a file, with what it takes to use it again.
+    let save = |path: &str, target: &Encoder, steps: usize, loss: f32| -> Result<(), String> {
+        let saved = crate::mini::Saved { config: c, stats: stats.clone(), windows: windows.clone() };
+        let notes = [
+            ("steps", steps.to_string()),
+            ("batch", options.batch.to_string()),
+            ("seed", options.seed.to_string()),
+            ("trained_on", format!("{} stack(s), {starts} start positions, from {}", training.len(), options.study)),
+            ("final_loss", loss.to_string()),
+            ("sadl_weight", options.sadl_weight.to_string()),
+            ("var_weight", options.var_weight.to_string()),
+        ];
+        crate::mini::save_encoder(target, &saved, &notes, path)
+    };
+    // `--save-every N`: the target encoder before training and after every
+    // N steps, beside the final file, as `name-step00000.safetensors` ...
+    let snapshot = |target: &Encoder, steps: usize, loss: f32| -> Result<(), String> {
+        match (&options.save, options.save_every) {
+            (Some(path), Some(every)) if steps % every == 0 => {
+                save(&format!("{}-step{steps:05}.safetensors", path.trim_end_matches(".safetensors")), target, steps, loss)
+            }
+            _ => Ok(()),
+        }
+    };
+    snapshot(&target, 0, f32::NAN)?;
+
     let mut optimizer = AdamWConfig::new().with_weight_decay(0.05).init();
     let frame = c.frame_len();
     let warmup = (options.steps / 10).max(1);
@@ -501,6 +527,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
         let grads = GradientsParams::from_grads(loss.backward(), &model);
         model = optimizer.step(lr, model, grads);
         target = ema_update(target, &model.encoder, options.momentum);
+        snapshot(&target, step + 1, last_loss)?;
     }
     device.sync().map_err(|e| format!("{e:?}"))?;
     let seconds = started.elapsed().as_secs_f64();
@@ -555,17 +582,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
         after[0].write_png(path)?;
     }
     if let Some(path) = &options.save {
-        let saved = crate::mini::Saved { config: c, stats, windows: windows.clone() };
-        let notes = [
-            ("steps", options.steps.to_string()),
-            ("batch", options.batch.to_string()),
-            ("seed", options.seed.to_string()),
-            ("trained_on", format!("{} stack(s), {starts} start positions, from {}", training.len(), options.study)),
-            ("final_loss", last_loss.to_string()),
-            ("sadl_weight", options.sadl_weight.to_string()),
-            ("var_weight", options.var_weight.to_string()),
-        ];
-        crate::mini::save_encoder(&target, &saved, &notes, path)?;
+        save(path, &target, options.steps, last_loss)?;
         println!("saved       target encoder to {path}");
     }
     Ok(())

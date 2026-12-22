@@ -1,5 +1,5 @@
 //! Diagnostic pictures of what saved encoders do on real scans. Every
-//! picture is 1280 x 720 with the top 90 and the bottom 90 rows left black
+//! picture is 1920 x 1080 with the top 135 and the bottom 135 rows left black
 //! for a title and a caption.
 //!
 //! * `scan/`: the first patient's slices, head to feet.
@@ -22,11 +22,11 @@ use crate::volume::{tubelets, Volume, Window};
 use crate::{device, open, select, Options};
 use std::ops::Range;
 
-const W: usize = 1280;
-const H: usize = 720;
+const W: usize = 1920;
+const H: usize = 1080;
 /// Top of the picture area and its height.
-const TOP: usize = 90;
-const AREA: usize = 540;
+const TOP: usize = 135;
+const AREA: usize = 810;
 
 struct Canvas {
     px: Vec<u8>,
@@ -360,14 +360,14 @@ fn heat(path: &str, scan: &Scan, out: &str) -> Result<(), String> {
     }
     let dir = folder(out, "heat")?;
     let count = columns.len();
-    let panel = ((W - 40) / count - 20).min(AREA);
-    let left = (W - count * (panel + 20) + 20) / 2;
+    let panel = ((W - 60) / count - 30).min(AREA);
+    let left = (W - count * (panel + 30) + 30) / 2;
     let block = panel / 8;
     let v = &scan.volume;
     for (frame, z) in covered.iter().enumerate() {
         let mut canvas = Canvas::new();
         for k in 0..count {
-            let (x0, y0) = (left + k * (panel + 20), TOP + (AREA - panel) / 2);
+            let (x0, y0) = (left + k * (panel + 30), TOP + (AREA - panel) / 2);
             canvas.grey(&scan.picture(*z, Window::LUNG, panel), panel, x0, y0);
             for cell in 0..64 {
                 let at = z * 64 + cell;
@@ -388,7 +388,7 @@ fn heat(path: &str, scan: &Scan, out: &str) -> Result<(), String> {
                         let i = y * v.cols + x;
                         if mask[i] && !(mask[i - 1] && mask[i + 1] && mask[i - v.cols] && mask[i + v.cols]) {
                             let (px, py) = (x0 + x * panel / v.cols, y0 + y * panel / v.rows);
-                            canvas.fill(px, py, 2, 2, [0.3, 1.0, 1.0], 1.0);
+                            canvas.fill(px, py, 3, 3, [0.3, 1.0, 1.0], 1.0);
                         }
                     }
                 }
@@ -423,48 +423,53 @@ pub fn frames_command(options: Options) -> Result<(), String> {
     println!("patients    {}", scans.iter().map(|s| format!("{} ({} slices)", s.name, s.volume.depth)).collect::<Vec<_>>().join(", "));
     let centre = (W - AREA) / 2;
 
+    // `--only a,b` keeps it to some of the pictures.
+    let wanted = |name: &str| options.only.is_empty() || options.only.iter().any(|o| o == name);
+
     // The scan, head to feet.
     let dir = folder(&out, "scan")?;
-    for i in 0..depth {
+    for i in (0..depth).filter(|_| wanted("scan")) {
         let mut canvas = Canvas::new();
         canvas.grey(&first.picture(first.from_head(i), options.window, AREA), AREA, centre, TOP);
         // Where the slice is: a bar on the right, head at the top.
-        canvas.fill(centre + AREA + 30, TOP, 4, AREA, [0.35, 0.35, 0.35], 1.0);
-        canvas.fill(centre + AREA + 22, TOP + i * (AREA - 4) / depth.max(1), 20, 4, [1.0, 0.8, 0.2], 1.0);
+        canvas.fill(centre + AREA + 45, TOP, 6, AREA, [0.35, 0.35, 0.35], 1.0);
+        canvas.fill(centre + AREA + 33, TOP + i * (AREA - 6) / depth.max(1), 30, 6, [1.0, 0.8, 0.2], 1.0);
         canvas.save(&dir.join(format!("{i:04}.png")))?;
     }
 
     // Three windows of one slice in the upper chest, and the three as colours.
-    let dir = folder(&out, "windows")?;
-    let z = first.from_head(depth * 2 / 5);
-    let three = [Window::SOFT_TISSUE, Window::LUNG, Window::BONE];
-    let side = 400;
-    let mut canvas = Canvas::new();
-    for (k, window) in three.iter().enumerate() {
-        canvas.grey(&first.picture(z, *window, side), side, 20 + k * 420, TOP + (AREA - side) / 2);
-    }
-    canvas.save(&dir.join("three.png"))?;
-    let mut canvas = Canvas::new();
-    let planes: Vec<Vec<f32>> = three.iter().map(|w| first.picture(z, *w, AREA)).collect();
-    for y in 0..AREA {
-        for x in 0..AREA {
-            let i = y * AREA + x;
-            canvas.set(centre + x, TOP + y, [planes[0][i], planes[1][i], planes[2][i]], 1.0);
+    if wanted("windows") {
+        let dir = folder(&out, "windows")?;
+        let z = first.from_head(depth * 2 / 5);
+        let three = [Window::SOFT_TISSUE, Window::LUNG, Window::BONE];
+        let side = 600;
+        let mut canvas = Canvas::new();
+        for (k, window) in three.iter().enumerate() {
+            canvas.grey(&first.picture(z, *window, side), side, 30 + k * 630, TOP + (AREA - side) / 2);
         }
+        canvas.save(&dir.join("three.png"))?;
+        let mut canvas = Canvas::new();
+        let planes: Vec<Vec<f32>> = three.iter().map(|w| first.picture(z, *w, AREA)).collect();
+        for y in 0..AREA {
+            for x in 0..AREA {
+                let i = y * AREA + x;
+                canvas.set(centre + x, TOP + y, [planes[0][i], planes[1][i], planes[2][i]], 1.0);
+            }
+        }
+        canvas.save(&dir.join("colour.png"))?;
     }
-    canvas.save(&dir.join("colour.png"))?;
 
     // The task: a clip of 16 slices, and the block of tokens that is hidden.
     let dir = folder(&out, "mask")?;
     let start = (depth * 2 / 5).min(depth - 16);
     let cell = AREA / 8;
-    for (shown, hide) in [("clip", false), ("hidden", true)] {
+    for (shown, hide) in [("clip", false), ("hidden", true)].into_iter().filter(|_| wanted("mask")) {
         for i in 0..16 {
             let mut canvas = Canvas::new();
             canvas.grey(&first.picture(first.from_head(start + i), options.window, AREA), AREA, centre, TOP);
             for k in 1..8 {
-                canvas.fill(centre + k * cell, TOP, 1, AREA, [1.0, 1.0, 1.0], 0.18);
-                canvas.fill(centre, TOP + k * cell, AREA, 1, [1.0, 1.0, 1.0], 0.18);
+                canvas.fill(centre + k * cell, TOP, 2, AREA, [1.0, 1.0, 1.0], 0.18);
+                canvas.fill(centre, TOP + k * cell, AREA, 2, [1.0, 1.0, 1.0], 0.18);
             }
             // A 6 x 6 x 6 block of the 8 x 8 x 8 tokens; a token is 2 slices deep.
             if hide && (2..14).contains(&i) {
@@ -473,13 +478,13 @@ pub fn frames_command(options: Options) -> Result<(), String> {
             // The 16 slices as a strip on the right.
             for k in 0..16 {
                 let tone = if k == i { [1.0, 0.8, 0.2] } else { [0.35, 0.35, 0.35] };
-                canvas.fill(centre + AREA + 24, TOP + 150 + k * 15, 28, 11, tone, 1.0);
+                canvas.fill(centre + AREA + 36, TOP + 225 + k * 22, 42, 16, tone, 1.0);
             }
             canvas.save(&dir.join(format!("{shown}-{i:04}.png")))?;
         }
     }
 
-    if let Some(path) = &options.scores {
+    if let (Some(path), true) = (&options.scores, wanted("heat")) {
         heat(path, first, &out)?;
     }
 
@@ -498,13 +503,13 @@ pub fn frames_command(options: Options) -> Result<(), String> {
     }
     let count = models.len();
     // One row per encoder; the cells of a row are boxes a front view is fitted into.
-    let box_h = (AREA - (count - 1) * 10) / count;
-    let box_w = if count == 1 { 400 } else { 300 };
-    let row_top = |row: usize| TOP + row * (box_h + 10);
+    let box_h = (AREA - (count - 1) * 15) / count;
+    let box_w = if count == 1 { 600 } else { 450 };
+    let row_top = |row: usize| TOP + row * (box_h + 15);
     let place = |scan: &Scan, columns: usize, col: usize, row: usize| {
         let (w, h) = scan.fit(box_w, box_h);
-        let left = (W - columns * (box_w + 30) + 30) / 2;
-        (left + col * (box_w + 30) + (box_w - w) / 2, row_top(row) + (box_h - h) / 2, w, h)
+        let left = (W - columns * (box_w + 45) + 45) / 2;
+        (left + col * (box_w + 45) + (box_w - w) / 2, row_top(row) + (box_h - h) / 2, w, h)
     };
 
     // How the tokens of each encoder spread over their dimensions: the
@@ -514,8 +519,8 @@ pub fn frames_command(options: Options) -> Result<(), String> {
         .iter()
         .map(|(m, w, _)| scans.iter().map(|s| Tokens::new(m, w, s)).collect::<Result<Vec<_>, _>>())
         .collect::<Result<_, _>>()?;
-    let panel = ((W - 40) / count - 20).min(AREA);
-    let left = (W - count * (panel + 20) + 20) / 2;
+    let panel = ((W - 60) / count - 30).min(AREA);
+    let left = (W - count * (panel + 30) + 30) / 2;
     let mut canvas = Canvas::new();
     let mut means = Vec::new();
     for (k, per_scan) in tokens.iter().enumerate() {
@@ -542,11 +547,11 @@ pub fn frames_command(options: Options) -> Result<(), String> {
             100.0 * values.iter().take(3).sum::<f64>() / total,
             total * total / squares
         );
-        let x0 = left + k * (panel + 20);
+        let x0 = left + k * (panel + 30);
         let bar = (panel / width).max(1);
-        canvas.fill(x0, TOP + AREA - 1, bar * width, 1, [0.5, 0.5, 0.5], 1.0);
+        canvas.fill(x0, TOP + AREA - 2, bar * width, 2, [0.5, 0.5, 0.5], 1.0);
         for (i, v) in values.iter().enumerate() {
-            let h = ((v / values[0]) * (AREA - 20) as f64).round() as usize;
+            let h = ((v / values[0]) * (AREA - 30) as f64).round() as usize;
             canvas.fill(x0 + i * bar, TOP + AREA - 1 - h, bar.max(2) - 1, h.max(1), [0.55, 0.75, 1.0], 1.0);
         }
         means.push(mean);
@@ -557,7 +562,7 @@ pub fn frames_command(options: Options) -> Result<(), String> {
     // patient, moved from head to feet, and for every brick of the front
     // plane of the first and the second patient the cosine to it, after
     // taking the mean token away. Only what is more similar than not shows.
-    if scans.len() >= 2 {
+    if scans.len() >= 2 && wanted("similar") {
         let dir = folder(&out, "similar")?;
         let (by, bx) = (4, 2);
         let width = tokens[0][0].width;
@@ -591,9 +596,9 @@ pub fn frames_command(options: Options) -> Result<(), String> {
                     });
                     if col == 0 {
                         // The brick asked about.
-                        let (bw, bh) = (w / 8, (2 * h / depth).max(3));
+                        let (bw, bh) = (w / 8, (2 * h / depth).max(5));
                         let (qx, qy) = (x0 + bx * w / 8, y0 + i * h / depth);
-                        for (rx, ry, rw, rh) in [(qx, qy, bw, 2), (qx, qy + bh, bw, 2), (qx, qy, 2, bh), (qx + bw - 2, qy, 2, bh + 2)] {
+                        for (rx, ry, rw, rh) in [(qx, qy, bw, 3), (qx, qy + bh, bw, 3), (qx, qy, 3, bh), (qx + bw - 3, qy, 3, bh + 3)] {
                             canvas.fill(rx, ry, rw, rh, [1.0, 1.0, 1.0], 1.0);
                         }
                     }
@@ -605,7 +610,7 @@ pub fn frames_command(options: Options) -> Result<(), String> {
     }
 
     // Which slab of the other patients each encoder finds nearest, from the front.
-    if scans.len() >= 3 {
+    if scans.len() >= 3 && wanted("match") {
         let dir = folder(&out, "match")?;
         let mut embeddings = Vec::new();
         for (model, windows, _) in &models {
@@ -650,7 +655,7 @@ pub fn frames_command(options: Options) -> Result<(), String> {
                     let (x0, y0, w, h) = place(scan, 3, col, row);
                     scan.front(&mut canvas, x0, y0, w, h, &|_, _| None);
                     let found = height(scan, &cuts[best]);
-                    let thick = (cuts[best].len() * h / scan.volume.depth).max(4);
+                    let thick = (cuts[best].len() * h / scan.volume.depth).max(6);
                     let band = |centre: f64| (y0 + (centre * h as f64) as usize).saturating_sub(thick / 2).max(y0).min(y0 + h - thick);
                     if col == 0 {
                         // The slab asked about.
@@ -659,7 +664,7 @@ pub fn frames_command(options: Options) -> Result<(), String> {
                         // The slab the encoder picked, and a line at the
                         // height the slab asked about has in its own scan.
                         canvas.fill(x0, band(found), w, thick, [1.0, 1.0, 1.0], 0.45);
-                        canvas.fill(x0, (y0 + (wanted * h as f64) as usize).min(y0 + h - 3), w, 3, [1.0, 0.8, 0.2], 1.0);
+                        canvas.fill(x0, (y0 + (wanted * h as f64) as usize).min(y0 + h - 4), w, 4, [1.0, 0.8, 0.2], 1.0);
                         errors[row] += (found - wanted).abs() / (2 * order.len()) as f64;
                     }
                 }
