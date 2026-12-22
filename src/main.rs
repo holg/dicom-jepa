@@ -39,6 +39,7 @@ const USAGE: &str = "usage:
                     [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
   dicom-jepa train  <folder | study.zip> [--series N] [--acquisition A] [--steps N] [--batch B] [--lr R]
                     [--momentum M] [--seed S] [--window W] [--map out.png]
+  dicom-jepa train  <folder of patient folders> --hold-out K [the train options]
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
@@ -67,6 +68,8 @@ struct Options {
     lr: f64,
     momentum: f32,
     seed: u64,
+    /// Corpus mode of `train`: this many patients are held out.
+    hold_out: Option<usize>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -86,6 +89,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         lr: 5e-4,
         momentum: 0.99,
         seed: 1,
+        hold_out: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -114,6 +118,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--stride" => out.stride = Some(positive()?),
             "--clips" => out.clips = positive()?,
             "--steps" => out.steps = positive()?,
+            "--hold-out" => out.hold_out = Some(positive()?),
             "--batch" => out.batch = positive()?,
             "--seed" => out.seed = positive()? as u64,
             "--lr" => out.lr = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--lr needs a positive number")?,

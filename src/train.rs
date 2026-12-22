@@ -6,6 +6,11 @@
 //! One stack is held out for that last check. It is the same patient as the
 //! training stacks, so this shows the loop learns; it says nothing about
 //! generalisation.
+//!
+//! With `--hold-out K` the folder is a corpus instead: each subfolder is one
+//! patient, the largest regular stack of each is used, and the last `K`
+//! patients (in name order) are held out, so the check is on patients the
+//! model never saw.
 
 use crate::mini::{block_mask, ema_update, normalise_tokens, patchify, positions, Encoder, MiniConfig, MiniJepa, Predictor, Rng};
 use crate::similarity::{analyse, Report, Row};
@@ -81,11 +86,88 @@ fn evaluate(encoder: &Encoder, stack: &Prepared, c: &MiniConfig, stats: (f32, f3
     Ok(analyse(rows))
 }
 
-pub fn train_command(options: Options) -> Result<(), String> {
-    let c = MiniConfig::DEFAULT;
+/// Training stacks, held-out stacks and the slice step they share.
+type Data = (Vec<Prepared>, Vec<Prepared>, f64);
+
+/// One patient per subfolder of `options.study`; the last `hold_out` are
+/// kept for evaluation.
+fn corpus(options: &Options, c: &MiniConfig, hold_out: usize) -> Result<Data, String> {
+    let mut folders: Vec<_> = std::fs::read_dir(&options.study)
+        .map_err(|e| format!("{}: {e}", options.study))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+    let started = Instant::now();
+    // (prepared, slice step, grid)
+    let mut usable = Vec::new();
+    let mut skipped = Vec::new();
+    for folder in &folders {
+        let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        let loaded = (|| {
+            let study = open(&folder.to_string_lossy())?;
+            let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
+            let stack = select(&stacks, options, c.frames)?;
+            let g = stack.geometry();
+            let step = g.step_mm.map(|(_, median, _)| median).ok_or("no slice step")?;
+            let mut prepared = prepare(&study, stack, options, c)?;
+            prepared.label = name.clone();
+            Ok::<_, String>((prepared, step, (g.rows, g.cols)))
+        })();
+        match loaded {
+            Ok(found) => usable.push(found),
+            Err(why) => skipped.push(format!("{name}: {why}")),
+        }
+    }
+    if usable.is_empty() {
+        return Err(format!("{}: no subfolder holds a usable stack", options.study));
+    }
+    // The corpus shares the median slice step and its grid; the rest is left out.
+    let mut steps: Vec<f64> = usable.iter().map(|u| u.1).collect();
+    steps.sort_by(f64::total_cmp);
+    let step_mm = steps[steps.len() / 2];
+    let grid = usable[usable.len() / 2].2;
+    let mut kept = Vec::new();
+    for (prepared, step, g) in usable {
+        if (step - step_mm).abs() > 0.1 * step_mm || g != grid {
+            skipped.push(format!("{}: slice step {step} mm or grid differs from the corpus", prepared.label));
+        } else {
+            kept.push(prepared);
+        }
+    }
+    println!(
+        "corpus      {} patients usable of {} folders, loaded in {:.1} s",
+        kept.len(),
+        folders.len(),
+        started.elapsed().as_secs_f64()
+    );
+    for why in &skipped {
+        println!("  skipped   {why}");
+    }
+    if kept.len() <= hold_out {
+        return Err(format!("--hold-out {hold_out} leaves no patient to train on"));
+    }
+    let held_out = kept.split_off(kept.len() - hold_out);
+    println!(
+        "train on    {} patients, {} to {}",
+        kept.len(),
+        kept[0].label,
+        kept[kept.len() - 1].label
+    );
+    println!(
+        "hold out    {} patients, {} to {}",
+        held_out.len(),
+        held_out[0].label,
+        held_out[held_out.len() - 1].label
+    );
+    Ok((kept, held_out, step_mm))
+}
+
+/// The stacks of one study: one held out, the others to train on.
+fn single(options: &Options, c: &MiniConfig) -> Result<Data, String> {
     let study = open(&options.study)?;
     let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
-    let held_out = select(&stacks, &options, c.frames)?;
+    let held_out = select(&stacks, options, c.frames)?;
     let g = held_out.geometry();
     let step_mm = g.step_mm.map_or(1.0, |(_, median, _)| median);
     if !g.problems().is_empty() {
@@ -107,17 +189,26 @@ pub fn train_command(options: Options) -> Result<(), String> {
         {
             continue;
         }
-        training.push(prepare(&study, stack, &options, &c)?);
+        training.push(prepare(&study, stack, options, c)?);
     }
     if training.is_empty() {
         return Err("no other regular stack with the same grid to train on".into());
     }
-    let held_out = prepare(&study, held_out, &options, &c)?;
-    let starts: usize = training.iter().map(|t| t.depth - c.frames + 1).sum();
+    let held_out = prepare(&study, held_out, options, c)?;
     for t in &training {
         println!("train on    {}", t.label);
     }
     println!("hold out    {}", held_out.label);
+    Ok((training, vec![held_out], step_mm))
+}
+
+pub fn train_command(options: Options) -> Result<(), String> {
+    let c = MiniConfig::DEFAULT;
+    let (training, held_out, step_mm) = match options.hold_out {
+        Some(k) => corpus(&options, &c, k)?,
+        None => single(&options, &c)?,
+    };
+    let starts: usize = training.iter().map(|t| t.depth - c.frames + 1).sum();
     println!(
         "tubelets    {} x {} x {} at {:.1} mm slice step; {starts} distinct start positions",
         c.frames, c.image, c.image, step_mm
@@ -166,7 +257,10 @@ pub fn train_command(options: Options) -> Result<(), String> {
         100.0 * (c.mask.0 * c.mask.1 * c.mask.2) as f32 / c.tokens() as f32
     );
 
-    let before = evaluate(&target, &held_out, &c, stats, &pos, &device)?;
+    let evaluate_all = |encoder: &Encoder| -> Result<Vec<Report>, String> {
+        held_out.iter().map(|h| evaluate(encoder, h, &c, stats, &pos, &device)).collect()
+    };
+    let before = evaluate_all(&target)?;
 
     let mut optimizer = AdamWConfig::new().with_weight_decay(0.05).init();
     let frame = c.image * c.image;
@@ -261,16 +355,26 @@ pub fn train_command(options: Options) -> Result<(), String> {
         );
     }
 
-    let after = evaluate(&target, &held_out, &c, stats, &pos, &device)?;
-    println!("held out, target encoder, before -> after training:");
-    println!(
-        "  variance across positions  {:.4} -> {:.4}",
-        before.variance, after.variance
-    );
-    let far = after.slices.last().copied().unwrap_or(0) * 2 / 3 / c.tubelet * c.tubelet;
+    let after = evaluate_all(&target)?;
+    let mean_variance = |reports: &[Report]| reports.iter().map(|r| r.variance).sum::<f32>() / reports.len() as f32;
+    // Mean cosine at a distance over all held-out stacks, weighted by pairs.
+    let at = |reports: &[Report], d: usize| {
+        let (mut sum, mut pairs) = (0f64, 0usize);
+        for r in reports {
+            let (value, n) = r.at_distance(d);
+            sum += value as f64 * n as f64;
+            pairs += n;
+        }
+        (if pairs > 0 { sum / pairs as f64 } else { 0.0 }, pairs)
+    };
+    let (variance_before, variance_after) = (mean_variance(&before), mean_variance(&after));
+    println!("held out ({} stack(s)), target encoder, before -> after training:", after.len());
+    println!("  variance across positions  {variance_before:.4} -> {variance_after:.4}");
+    let shortest = after.iter().filter_map(|r| r.slices.last().copied()).min().unwrap_or(0);
+    let far = shortest * 2 / 3 / c.tubelet * c.tubelet;
     for d in [c.tubelet, c.tubelet * 4, c.tubelet * 16, far] {
-        let (b, pairs) = before.at_distance(d);
-        let (a, _) = after.at_distance(d);
+        let (b, pairs) = at(&before, d);
+        let (a, _) = at(&after, d);
         if pairs > 0 {
             println!(
                 "  cosine at {:>6.1} mm         {b:+.3} -> {a:+.3}  ({pairs} pairs)",
@@ -282,10 +386,10 @@ pub fn train_command(options: Options) -> Result<(), String> {
     println!(
         "verdict     loss {first:.4} -> {last_loss:.4} ({}); embeddings {}",
         if last_loss < first * 0.9 { "falling" } else { "NOT falling" },
-        if after.variance > 1e-4 { "not collapsed" } else { "COLLAPSED" }
+        if variance_after > 1e-4 { "not collapsed" } else { "COLLAPSED" }
     );
     if let Some(path) = &options.map {
-        after.write_png(path)?;
+        after[0].write_png(path)?;
     }
     Ok(())
 }

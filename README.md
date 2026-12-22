@@ -45,6 +45,11 @@ run reports the loss, the spread of the target embeddings (the collapse
 monitor), and how the held-out stack's embeddings relate along the scan
 axis before and after.
 
+With `--hold-out K` the folder is a corpus: each subfolder is one patient,
+the largest regular stack of each is used, and the last `K` patients in
+name order are held out, so the check runs on patients the model never
+saw. Patients without a regular stack are skipped and named.
+
 ## Run it
 
 ```sh
@@ -52,6 +57,7 @@ scripts/fetch-weights.sh          # 1.3 GB into tmp/weights/, not committed
 cargo run --release -- volume path/to/study
 cargo run --release -- embed  path/to/study --map tmp/zsim.png
 cargo run --release -- train  path/to/study --steps 300
+cargo run --release -- train  samples/idc/nsclc_radiomics --hold-out 16 --steps 3000
 cargo run --release -- fetch  nsclc_radiomics --count 100   # see "Public data"
 /usr/bin/time -l target/release/dicom-jepa embed path/to/study   # peak memory on macOS
 ```
@@ -99,6 +105,34 @@ neighbours at 5 mm stay at +0.9. That is a loop that learns, on one
 patient, in 81 seconds. It is not evidence of a useful encoder: an
 untrained encoder with fixed position embeddings already scores +0.88 for
 neighbours, and train and held-out stacks are the same anatomy.
+
+### MiniJepa3D across patients: the v0.1 baseline
+
+The first 100 patients of NSCLC-Radiomics (see "Public data"); four have
+missing slices and are skipped. 80 patients train (8,294 distinct tubelet
+start positions at 3 mm slice step), 16 are held out (LUNG1-083 to
+LUNG1-100). 3,000 steps, batch 16, soft-tissue window, seed 1: 815 s on the
+same machine, 3.7 steps per second, 1.5 GB reserved in the memory pool.
+
+| | start | step 1000 | step 2000 | step 2999 |
+|---|---|---|---|---|
+| Latent L1 loss | 0.92 | 0.31 | 0.17 | 0.19 |
+| Target embedding spread | 0.58 | 0.73 | 0.69 | 0.65 |
+
+On the 16 held-out patients, target encoder, before and after training:
+
+| | before | after |
+|---|---|---|
+| Variance across positions | 0.004 | 0.046 |
+| Cosine at 6 mm | +0.86 | +0.93 |
+| Cosine at 24 mm | +0.55 | +0.72 |
+| Cosine at 96 mm | -0.20 | -0.11 |
+| Cosine at 156 mm | -0.33 | -0.39 |
+
+The encoder separates positions along the body about twelve times more
+strongly than at initialisation, on patients it never saw. These are
+within-patient similarities: they do not show that the same anatomy in two
+patients lands close together, nor that the features help any task.
 
 ## What is not verified
 
