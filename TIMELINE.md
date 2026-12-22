@@ -682,3 +682,29 @@ V-JEPA 2 to CT.
 - On tokens there is no change. This is the opposite of MiniJepa3D,
   where three windows helped tokens first.
 - The colour order was fixed in advance and not varied.
+
+## 2026-12-22 · `adapt`: V-JEPA 2 with adapters, built and smoke-tested
+
+No result on held-out patients yet; this entry records what was built
+and what the runs that follow were set to before they started.
+
+- The V-JEPA 2 predictor is ported and checked against the reference
+  like the encoder: relative error 3e-6 on 256 predicted tokens.
+- `adapt` trains LoRA adapters on V-JEPA 2 with its own task: a
+  6 x 12 x 12 block of the 8 x 16 x 16 tokens is hidden (42 %, the share
+  MiniJepa3D hides), the pretrained predictor predicts the target
+  encoder's normalised tokens there, mean absolute error. The target is
+  the pretrained encoder plus a moving average of the adapters.
+- Smoke test on 12 patients, 8 steps of 2 clips: 5.4 s per clip, 14.7 GB
+  peak. On CT the pretrained model starts at a loss of 0.57 and a cosine
+  of 0.57 between predictions and targets. The context tokens of one
+  clip have an effective rank of about 27 of 1,024 before any training.
+
+Set before the runs: 336 training patients as before, three HU windows
+as colours (the better frozen input above), rank 8, last 8 encoder
+blocks, 600 steps of 4 clips, learning rate 1e-4, momentum 0.99, seed 1.
+Two runs: with SADL at 0.01 (the weight used for MiniJepa3D, not
+re-tuned) and without. 2,400 clips are about 7 % of one pass over the
+start positions: this is a light adaptation, chosen by what one machine
+does in under four hours per run. The comparison is frozen V-JEPA 2 with
+the same three windows: alignment 30 mm, clips 0.87, tokens 0.96.

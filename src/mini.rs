@@ -324,8 +324,8 @@ impl ModuleMapper for Blend {
     }
 }
 
-/// Move the target encoder a step towards the online encoder.
-pub fn ema_update(target: Encoder, online: &Encoder, momentum: f32) -> Encoder {
+/// Move the target module a step towards the online one.
+pub fn ema_update<M: Module>(target: M, online: &M, momentum: f32) -> M {
     let mut collect = Collect(Vec::new());
     online.visit(&mut collect);
     target.map(&mut Blend {
@@ -335,7 +335,7 @@ pub fn ema_update(target: Encoder, online: &Encoder, momentum: f32) -> Encoder {
 }
 
 /// Every float parameter with its shape, in visiting order.
-struct Dump(Vec<(Vec<usize>, Vec<f32>)>);
+pub(crate) struct Dump(pub Vec<(Vec<usize>, Vec<f32>)>);
 
 impl ModuleVisitor for Dump {
     fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
@@ -346,9 +346,9 @@ impl ModuleVisitor for Dump {
 }
 
 /// Replace every float parameter by the next stored one, in visiting order.
-struct Fill {
-    stored: std::vec::IntoIter<(Vec<usize>, Vec<f32>)>,
-    problem: Option<String>,
+pub(crate) struct Fill {
+    pub stored: std::vec::IntoIter<(Vec<usize>, Vec<f32>)>,
+    pub problem: Option<String>,
 }
 
 impl ModuleMapper for Fill {

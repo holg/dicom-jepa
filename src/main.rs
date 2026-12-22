@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adapt;
 mod eval;
 mod fetch;
 mod mini;
@@ -45,9 +46,12 @@ const USAGE: &str = "usage:
                     [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q] [--var-weight V]
                     [--windows soft+lung+bone]   one input channel per window
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors]
+  dicom-jepa adapt  <folder of patient folders> --hold-out K [--steps N] [--batch B] [--lr R] [--momentum M] [--seed S]
+                    [--lora-blocks N] [--lora-rank R] [--sadl-weight L] [--vjepa-windows soft+lung+bone]
+                    [--weights file.safetensors] [--save lora.safetensors]   V-JEPA 2 with adapters, trained on CT
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
-                    [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone]
+                    [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
@@ -76,7 +80,8 @@ struct Options {
     map: Option<String>,
     steps: usize,
     batch: usize,
-    lr: f64,
+    /// Peak learning rate; each training command has its own default.
+    lr: Option<f64>,
     momentum: f32,
     seed: u64,
     /// Corpus mode of `train`: this many patients are held out.
@@ -87,6 +92,11 @@ struct Options {
     mini: Option<String>,
     /// V-JEPA 2 weights, to include that encoder in `probe`.
     vjepa: Option<String>,
+    /// Adapters for V-JEPA 2 written by `adapt`.
+    vjepa_lora: Option<String>,
+    /// `adapt`: how many of the encoder's last blocks get an adapter, and its rank.
+    lora_blocks: usize,
+    lora_rank: usize,
     /// Three windows for the colour channels of V-JEPA 2; empty: `window`
     /// copied to all three.
     vjepa_windows: Vec<Window>,
@@ -123,13 +133,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
         map: None,
         steps: 300,
         batch: 16,
-        lr: 5e-4,
+        lr: None,
         momentum: 0.99,
         seed: 1,
         hold_out: None,
         save: None,
         mini: None,
         vjepa: None,
+        vjepa_lora: None,
+        lora_blocks: 8,
+        lora_rank: 8,
         vjepa_windows: Vec::new(),
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
@@ -165,7 +178,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--hold-out" => out.hold_out = Some(positive()?),
             "--batch" => out.batch = positive()?,
             "--seed" => out.seed = positive()? as u64,
-            "--lr" => out.lr = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--lr needs a positive number")?,
+            "--lr" => out.lr = Some(value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--lr needs a positive number")?),
+            "--vjepa-lora" => out.vjepa_lora = Some(value.clone()),
+            "--lora-blocks" => out.lora_blocks = positive()?,
+            "--lora-rank" => out.lora_rank = positive()?,
             "--momentum" => out.momentum = value.parse().ok().filter(|v: &f32| (0.0..1.0).contains(v)).ok_or("--momentum needs a number in 0..1")?,
             "--head-chunk" => out.head_chunk = positive()?,
             "--weights" => out.weights = value.clone(),
@@ -479,6 +495,7 @@ fn main() {
         Some("volume") => parse(&args[1..]).and_then(volume_command),
         Some("embed") => parse(&args[1..]).and_then(embed_command),
         Some("train") => parse(&args[1..]).and_then(train::train_command),
+        Some("adapt") => parse(&args[1..]).and_then(adapt::adapt_command),
         Some("align") => parse(&args[1..]).and_then(eval::align_command),
         Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
         Some("fetch") => fetch::fetch_command(&args[1..]),

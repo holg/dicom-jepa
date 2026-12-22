@@ -103,6 +103,27 @@ impl LayerNorm {
     }
 }
 
+/// A low-rank addition to the query and value projections of one block
+/// (LoRA, Hu et al., 2021): `x W` becomes `x W + scale * (x A) B`, with
+/// `A` of `[width, rank]` and `B` of `[rank, width]`.
+pub struct Lora {
+    pub query: (Tensor<2>, Tensor<2>),
+    pub value: (Tensor<2>, Tensor<2>),
+    pub scale: f32,
+}
+
+impl Lora {
+    fn add(pair: &(Tensor<2>, Tensor<2>), scale: f32, x: Tensor<2>) -> Tensor<2> {
+        x.matmul(pair.0.clone()).matmul(pair.1.clone()) * scale
+    }
+}
+
+/// The adapter of block `i` of `count` when `lora` holds adapters for the
+/// last blocks.
+fn adapter(lora: &[Lora], i: usize, count: usize) -> Option<&Lora> {
+    (i + lora.len()).checked_sub(count).and_then(|k| lora.get(k))
+}
+
 struct Layer {
     norm1: LayerNorm,
     query: Linear,
@@ -129,8 +150,8 @@ impl Layer {
     }
 
     /// One transformer block on `[tokens, width]`.
-    fn forward(&self, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize) -> Tensor<2> {
-        let y = attention(self, self.norm1.forward(x.clone()), heads, cos, sin, head_chunk);
+    fn forward(&self, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize, lora: Option<&Lora>) -> Tensor<2> {
+        let y = attention(self, self.norm1.forward(x.clone()), heads, cos, sin, head_chunk, lora);
         let x = x + y;
         let y = self.norm2.forward(x.clone());
         x + self.fc2.forward(gelu(self.fc1.forward(y)))
@@ -188,30 +209,47 @@ impl Encoder {
     /// floats per layer, computed for this many heads at a time.
     pub fn forward(&self, clip: &[f32], frames: usize, mean: [f32; 3], std: [f32; 3], head_chunk: usize) -> Tensor<2> {
         let c = self.config;
-        let tokens = c.tokens(frames);
+        let ids: Vec<usize> = (0..c.tokens(frames)).collect();
+        self.blocks(self.embed(clip, frames, mean, std), &ids, head_chunk, &[])
+    }
+
+    /// The patch embedding of every token of a clip, `[tokens, hidden]`.
+    pub fn embed(&self, clip: &[f32], frames: usize, mean: [f32; 3], std: [f32; 3]) -> Tensor<2> {
+        let c = self.config;
         let patches = patchify(clip, frames, &c, mean, std);
-        let x = self.patch.forward(Tensor::from_data(
-            TensorData::new(patches, [tokens, c.patch_len()]),
+        self.patch.forward(Tensor::from_data(
+            TensorData::new(patches, [c.tokens(frames), c.patch_len()]),
             &self.device,
-        ));
-        let ids: Vec<usize> = (0..tokens).collect();
-        self.layers(x, &ids, head_chunk)
+        ))
     }
 
     /// The transformer blocks and the final norm on embedded patches; `ids`
     /// are the tokens' positions in the full clip (frame pair, row, column
-    /// in one number), which is all the blocks know about position.
-    fn layers(&self, mut x: Tensor<2>, ids: &[usize], head_chunk: usize) -> Tensor<2> {
+    /// in one number), which is all the blocks know about position. `lora`
+    /// holds adapters for the last blocks, in order.
+    pub fn blocks(&self, mut x: Tensor<2>, ids: &[usize], head_chunk: usize, lora: &[Lora]) -> Tensor<2> {
         let c = self.config;
         let (cos, sin) = rotary_tables(ids, c.grid(), c.hidden / c.heads, &self.device);
-        for layer in &self.layers {
-            x = layer.forward(x, c.heads, &cos, &sin, head_chunk);
+        for (i, layer) in self.layers.iter().enumerate() {
+            x = layer.forward(x, c.heads, &cos, &sin, head_chunk, adapter(lora, i, self.layers.len()));
         }
         self.norm.forward(x)
     }
+
+    /// Fold adapters for the last blocks into the weights, so that plain
+    /// [`Encoder::forward`] gives the adapted encoder.
+    pub fn merge(&mut self, lora: &[Lora]) {
+        let count = self.layers.len();
+        for (i, layer) in self.layers.iter_mut().enumerate() {
+            if let Some(l) = adapter(lora, i, count) {
+                layer.query.weight = layer.query.weight.clone() + l.query.0.clone().matmul(l.query.1.clone()) * l.scale;
+                layer.value.weight = layer.value.weight.clone() + l.value.0.clone().matmul(l.value.1.clone()) * l.scale;
+            }
+        }
+    }
 }
 
-fn attention(layer: &Layer, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize) -> Tensor<2> {
+fn attention(layer: &Layer, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize, lora: Option<&Lora>) -> Tensor<2> {
     let [tokens, hidden] = x.dims();
     let head = hidden / heads;
     // [tokens, hidden] -> [heads, tokens, head]
@@ -224,9 +262,14 @@ fn attention(layer: &Layer, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &T
         let turned: Tensor<3> = Tensor::cat(vec![b.neg(), a], 3).reshape([heads, tokens, head]);
         t * cos.clone() + turned * sin.clone()
     };
-    let q = rotate(split(layer.query.forward(x.clone())));
-    let k = rotate(split(layer.key.forward(x.clone())));
-    let v = split(layer.value.forward(x));
+    let (mut q, mut v) = (layer.query.forward(x.clone()), layer.value.forward(x.clone()));
+    if let Some(l) = lora {
+        q = q + Lora::add(&l.query, l.scale, x.clone());
+        v = v + Lora::add(&l.value, l.scale, x.clone());
+    }
+    let q = rotate(split(q));
+    let k = rotate(split(layer.key.forward(x)));
+    let v = split(v);
     let scale = (head as f32).powf(-0.5);
     let mut parts = Vec::new();
     let mut start = 0;
@@ -244,8 +287,6 @@ fn attention(layer: &Layer, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &T
 /// The V-JEPA 2 predictor: from the encoder's tokens at some positions of a
 /// clip, the encoder's tokens at other positions. `predictor.*` tensors of
 /// the same checkpoint; twelve blocks of width 384.
-/// Checked against the reference; not yet used outside the tests.
-#[allow(dead_code)]
 pub struct Predictor {
     grid: usize,
     heads: usize,
@@ -258,10 +299,9 @@ pub struct Predictor {
     device: Device,
 }
 
-#[allow(dead_code)]
 impl Predictor {
     /// Width, blocks, heads and mask tokens of `vjepa2-vitl-fpc64-256`.
-    const SIZES: (usize, usize, usize, usize) = (384, 12, 12, 10);
+    pub const SIZES: (usize, usize, usize, usize) = (384, 12, 12, 10);
 
     pub fn load(ck: &mut Checkpoint, config: Config, device: &Device) -> Result<Predictor, String> {
         let (w, depth, heads, masks) = Self::SIZES;
@@ -286,7 +326,7 @@ impl Predictor {
     /// (`[given.len(), hidden]`) at `given`; both are positions in the full
     /// clip. `mask_token` chooses among the learned mask tokens. Returns
     /// `[wanted.len(), hidden]`.
-    pub fn forward(&self, context: Tensor<2>, given: &[usize], wanted: &[usize], mask_token: usize, head_chunk: usize) -> Tensor<2> {
+    pub fn forward(&self, context: Tensor<2>, given: &[usize], wanted: &[usize], mask_token: usize, head_chunk: usize, lora: &[Lora]) -> Tensor<2> {
         let [masks, width] = self.mask_tokens.dims();
         let token = self.mask_tokens.clone().slice([mask_token % masks..mask_token % masks + 1, 0..width]);
         let x = Tensor::cat(vec![self.input.forward(context), token.expand([wanted.len(), width])], 0);
@@ -304,8 +344,8 @@ impl Predictor {
         let sorted: Vec<usize> = order.iter().map(|i| ids[*i]).collect();
         let mut x = x.select(0, index(&order));
         let (cos, sin) = rotary_tables(&sorted, self.grid, width / self.heads, &self.device);
-        for layer in &self.layers {
-            x = layer.forward(x, self.heads, &cos, &sin, head_chunk);
+        for (i, layer) in self.layers.iter().enumerate() {
+            x = layer.forward(x, self.heads, &cos, &sin, head_chunk, adapter(lora, i, self.layers.len()));
         }
         let x = self.norm.forward(x).select(0, index(&back[given.len()..]));
         self.output.forward(x)
@@ -465,7 +505,7 @@ mod reference_tests {
 
         let tokens = encoder.forward(&clip(16, config.image), 16, crate::MEAN, crate::STD, 4);
         let index = Tensor::<1, Int>::from_data(TensorData::new(given.iter().map(|i| *i as i64).collect::<Vec<_>>(), [given.len()]), &device);
-        let out = predictor.forward(tokens.select(0, index), &given, &wanted, 1, 4);
+        let out = predictor.forward(tokens.select(0, index), &given, &wanted, 1, 4, &[]);
         assert_eq!(out.dims(), [256, config.hidden]);
         let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
         dump(&values, "DICOM_JEPA_DUMP_PREDICTOR");
@@ -473,6 +513,35 @@ mod reference_tests {
     }
 
     const TOLERANCE: f64 = 1e-3;
+
+    /// Adapters applied beside the weights and folded into them give the
+    /// same tokens, and differ from the plain encoder.
+    #[test]
+    #[ignore = "needs tmp/weights/vjepa2-vitl-fpc64-256.safetensors (scripts/fetch-weights.sh)"]
+    fn folded_adapters_equal_adapters_beside_the_weights() {
+        use burn::tensor::Distribution;
+        let (device, _) = crate::device();
+        let config = Config::VIT_L_256;
+        let mut encoder = Encoder::load(&mut checkpoint(), config, &device).unwrap();
+        let pair = |std: f64| {
+            (
+                Tensor::<2>::random([config.hidden, 4], Distribution::Normal(0.0, std), &device),
+                Tensor::<2>::random([4, config.hidden], Distribution::Normal(0.0, std), &device),
+            )
+        };
+        let lora: Vec<Lora> = (0..3).map(|_| Lora { query: pair(0.02), value: pair(0.02), scale: 2.0 }).collect();
+        let clip = clip(2, config.image);
+        let ids: Vec<usize> = (0..config.tokens(2)).collect();
+        let values = |t: Tensor<2>| -> Vec<f32> { t.into_data().try_to_vec().unwrap() };
+        let plain = values(encoder.forward(&clip, 2, crate::MEAN, crate::STD, 16));
+        let beside = values(encoder.blocks(encoder.embed(&clip, 2, crate::MEAN, crate::STD), &ids, 16, &lora));
+        encoder.merge(&lora);
+        let folded = values(encoder.forward(&clip, 2, crate::MEAN, crate::STD, 16));
+        let largest = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        println!("beside against folded {:.2e}, against plain {:.2e}", largest(&beside, &folded), largest(&beside, &plain));
+        assert!(largest(&beside, &folded) < 2e-3);
+        assert!(largest(&beside, &plain) > 0.05);
+    }
 
     #[test]
     fn three_planes_per_frame_become_the_colour_channels() {

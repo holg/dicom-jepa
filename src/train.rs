@@ -181,6 +181,20 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
     })
 }
 
+/// The stack `load_patient` would choose, as rounded HU resampled to
+/// `size * size` per slice: its depth and the values, slice by slice.
+pub(crate) fn load_hu(folder: &std::path::Path, options: &Options, frames: usize, size: usize) -> Result<(usize, Vec<i16>), String> {
+    let study = open(&folder.to_string_lossy())?;
+    let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
+    let volume = Volume::load(&study, select(&stacks, options, frames)?)?;
+    let mut out = Vec::with_capacity(volume.depth * size * size);
+    for z in 0..volume.depth {
+        let resized = crate::volume::resize_bilinear(volume.slice(z), volume.cols, volume.rows, size, size);
+        out.extend(resized.iter().map(|v| v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16));
+    }
+    Ok((volume.depth, out))
+}
+
 /// Keep the patients that share the median slice step and its grid; the
 /// others are named in `skipped`. Returns the step.
 pub(crate) fn common<T>(patients: Vec<(Patient, T)>, skipped: &mut Vec<String>) -> Result<(Vec<(Patient, T)>, f64), String> {
@@ -448,9 +462,9 @@ pub fn train_command(options: Options) -> Result<(), String> {
 
         let progress = step as f64 / options.steps as f64;
         let lr = if step < warmup {
-            options.lr * (step + 1) as f64 / warmup as f64
+            options.lr.unwrap_or(5e-4) * (step + 1) as f64 / warmup as f64
         } else {
-            options.lr * (0.1 + 0.9 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()))
+            options.lr.unwrap_or(5e-4) * (0.1 + 0.9 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()))
         };
         if log {
             last_loss = scalar(task.clone())?;

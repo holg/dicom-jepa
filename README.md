@@ -70,6 +70,8 @@ cargo run --release -- train  samples/idc/nsclc_radiomics --hold-out 16 --steps 
 cargo run --release -- align  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors
 cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors \
     --vjepa tmp/weights/vjepa2-vitl-fpc64-256.safetensors
+cargo run --release -- adapt  samples/idc/nsclc_radiomics --hold-out 80 --steps 600 --batch 4 \
+    --vjepa-windows soft+lung+bone --save tmp/runs/lora.safetensors      # V-JEPA 2 with adapters, see below
 cargo test --release -- --ignored reference                 # the V-JEPA 2 port against reference values
 cargo run --release -- fetch  nsclc_radiomics --count 100   # see "Public data"
 /usr/bin/time -l target/release/dicom-jepa embed path/to/study   # peak memory on macOS
@@ -154,6 +156,20 @@ cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3
     --sadl-weight 0.01 --save tmp/runs/enc-sadl.safetensors
 ```
 
+### Adapting V-JEPA 2
+
+`adapt` trains low-rank adapters (LoRA, rank 8 by default) on the query
+and value projections of the last eight encoder blocks and of all
+predictor blocks, with the JEPA task on CT clips of 16 x 256 x 256; the
+pretrained weights stay frozen. The target is the pretrained encoder plus
+a moving average of the adapters, so the first step sees exactly the
+pretrained model. `--sadl-weight` adds the SADL penalty as in `train`.
+Only the target encoder's adapters are saved (about 1 MB); `align` and
+`probe` fold them into the weights with `--vjepa-lora`.
+
+On an Apple M2 Max a clip takes about 5 s and the run peaks near 15 GB.
+No result yet: see the timeline.
+
 ## What is verified, and what is not
 
 - The V-JEPA 2 encoder is a port of the `transformers` implementation.
@@ -166,8 +182,9 @@ cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3
   [fixtures/](fixtures/vjepa2-vitl-fpc64-256.reference.txt) and
   `cargo test --release -- --ignored reference` checks the port against
   it (it needs the checkpoint). The predictor is ported and checked the
-  same way (relative error 3e-6 on 256 predicted tokens); nothing uses it
-  yet. Other clip lengths are not covered.
+  same way (relative error 3e-6 on 256 predicted tokens). Folding adapters
+  into the weights is checked against applying them beside the weights.
+  Other clip lengths are not covered.
 - Preprocessing differs from the video pipeline on purpose: the full field
   of view is resized to 256 x 256 (the reference resizes to 292 and
   centre-crops), and one grey channel is copied to three.

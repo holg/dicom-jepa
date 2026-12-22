@@ -287,6 +287,31 @@ fn alignment(patients: &[Vec<(f64, Vec<f32>)>], tolerance: f64, rng: &mut Rng) -
     }
 }
 
+/// V-JEPA 2 as `--vjepa` names it, with the adapters of `--vjepa-lora`
+/// folded into its weights. The adapters decide the input windows.
+fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<model::Encoder>, String> {
+    let Some(path) = options.vjepa.clone() else {
+        return match options.vjepa_lora {
+            Some(_) => Err("--vjepa-lora needs --vjepa, the weights the adapters belong to".into()),
+            None => Ok(None),
+        };
+    };
+    let mut checkpoint =
+        weights::Checkpoint::open(&path).map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
+    let mut encoder = model::Encoder::load(&mut checkpoint, model::Config::VIT_L_256, device)?;
+    if let Some(lora) = options.vjepa_lora.clone() {
+        match crate::adapt::merge(&mut encoder, &lora, device)?.as_slice() {
+            [one] => {
+                options.window = *one;
+                options.vjepa_windows.clear();
+            }
+            three => options.vjepa_windows = three.to_vec(),
+        }
+        println!("V-JEPA 2    adapters from {lora}");
+    }
+    Ok(Some(encoder))
+}
+
 /// What frozen V-JEPA 2 is given as its three colour channels.
 fn vjepa_input(options: &Options) -> String {
     let name = |w: &crate::volume::Window| format!("{}/{}", w.center, w.width);
@@ -328,12 +353,9 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     );
     // Frozen V-JEPA 2 on the same clips, from the soft-tissue window at its
     // own image size; one embedding per clip, the mean of its tokens.
-    let vjepa: Option<Vec<Vec<Vec<f32>>>> = match &options.vjepa {
-        Some(path) => {
-            let mut checkpoint = weights::Checkpoint::open(path)
-                .map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
-            let config = model::Config::VIT_L_256;
-            let encoder = model::Encoder::load(&mut checkpoint, config, &device)?;
+    let vjepa: Option<Vec<Vec<Vec<f32>>>> = match vjepa_encoder(&mut options, &device)? {
+        Some(encoder) => {
+            let config = encoder.config;
             let folders = patient_folders(&options.study)?;
             let frame = config.image * config.image * options.vjepa_windows.len().max(1);
             let mut all = Vec::new();
@@ -824,18 +846,14 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     if (gh, gw) != (GRID, GRID) {
         return Err(format!("the token probe needs a {GRID} x {GRID} token grid in plane"));
     }
-    let vjepa = match &options.vjepa {
-        Some(path) => {
-            let mut checkpoint = weights::Checkpoint::open(path)
-                .map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
-            let config = model::Config::VIT_L_256;
+    let vjepa = vjepa_encoder(&mut options, &device)?;
+    if vjepa.is_some() {
+        let config = model::Config::VIT_L_256;
             if config.grid() != 2 * GRID || c.frames / config.tubelet != gd {
                 return Err("V-JEPA 2 tokens do not pool onto the MiniJepa3D token grid".into());
             }
-            Some(model::Encoder::load(&mut checkpoint, config, &device)?)
-        }
-        None => None,
-    };
+    }
+    let vjepa_name = if options.vjepa_lora.is_some() { "V-JEPA 2 ViT-L, adapted" } else { "V-JEPA 2 ViT-L, frozen" };
     let large = model::Config::VIT_L_256.image;
     let wide = model::Config::VIT_L_256.hidden;
     let stride = options.stride.unwrap_or(8);
@@ -854,8 +872,8 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let mut clip_widths = vec![2, c.width, c.width];
     let mut token_widths = vec![6, 8, c.width, c.width];
     if vjepa.is_some() {
-        clip_names.push("V-JEPA 2 ViT-L, frozen".into());
-        token_names.push("V-JEPA 2 ViT-L, frozen".into());
+        clip_names.push(vjepa_name.into());
+        token_names.push(vjepa_name.into());
         clip_widths.push(wide);
         token_widths.push(wide);
     }
