@@ -355,6 +355,9 @@ fn heat(path: &str, scan: &Scan, out: &str) -> Result<(), String> {
         }
     }
     let covered: Vec<usize> = (0..depth).map(|i| scan.from_head(i)).filter(|z| counts[z * 64..(z + 1) * 64].iter().any(|n| *n > 0)).collect();
+    // With an outline, only the slices around it: eight to either side.
+    let outlined: Vec<usize> = (0..depth).filter(|z| !scan.tumour[*z].is_empty()).collect();
+    let covered: Vec<usize> = covered.into_iter().filter(|z| outlined.is_empty() || outlined.iter().any(|t| t.abs_diff(*z) <= 8)).collect();
     if covered.is_empty() {
         return Err(format!("{path}: no scores for {}", scan.name));
     }
@@ -423,6 +426,8 @@ pub fn frames_command(options: Options) -> Result<(), String> {
     println!("patients    {}", scans.iter().map(|s| format!("{} ({} slices)", s.name, s.volume.depth)).collect::<Vec<_>>().join(", "));
     let centre = (W - AREA) / 2;
 
+    // The colour of encoder `k`: from `--colours`, or one for all.
+    let colour = |k: usize| options.colours.get(k).copied().unwrap_or([1.0, 0.75, 0.1]);
     // `--only a,b` keeps it to some of the pictures.
     let wanted = |name: &str| options.only.is_empty() || options.only.iter().any(|o| o == name);
 
@@ -552,7 +557,7 @@ pub fn frames_command(options: Options) -> Result<(), String> {
         canvas.fill(x0, TOP + AREA - 2, bar * width, 2, [0.5, 0.5, 0.5], 1.0);
         for (i, v) in values.iter().enumerate() {
             let h = ((v / values[0]) * (AREA - 30) as f64).round() as usize;
-            canvas.fill(x0 + i * bar, TOP + AREA - 1 - h, bar.max(2) - 1, h.max(1), [0.55, 0.75, 1.0], 1.0);
+            canvas.fill(x0 + i * bar, TOP + AREA - 1 - h, bar.max(2) - 1, h.max(1), colour(k), 1.0);
         }
         means.push(mean);
     }
@@ -592,7 +597,7 @@ pub fn frames_command(options: Options) -> Result<(), String> {
                             return None;
                         }
                         let s = centred_cosine(&query, per_scan[col].at(z, by, cx), &means[row]);
-                        (s > 0.0).then(|| ([1.0, 0.75, 0.1], (s * 0.9) as f32))
+                        (s > 0.0).then(|| (colour(row), (s * 0.9) as f32))
                     });
                     if col == 0 {
                         // The brick asked about.

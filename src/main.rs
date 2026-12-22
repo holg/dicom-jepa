@@ -55,7 +55,7 @@ const USAGE: &str = "usage:
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
   dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
-                    [--scores dir/token-scores.tsv] [--only scan,windows,mask,heat,similar,match]
+                    [--scores dir/token-scores.tsv] [--only scan,windows,mask,heat,similar,match] [--colours ffcc33,8ab4f8]
                     diagnostic pictures: the scan, the windows, the hidden block, each encoder's spectrum,
                     what it finds similar to one token, and which slab of B and C it matches to a slab of A
   W is soft, lung, bone or center,width in HU";
@@ -107,6 +107,8 @@ struct Options {
     scores: Option<String>,
     /// `frames`: the pictures to make; empty for all.
     only: Vec<String>,
+    /// `frames`: one colour per encoder, as red, green and blue in 0 to 1.
+    colours: Vec<[f32; 3]>,
     /// Adapters for V-JEPA 2 written by `adapt`.
     vjepa_lora: Option<String>,
     /// `adapt`: how many of the encoder's last blocks get an adapter, and its rank.
@@ -159,6 +161,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         out: None,
         scores: None,
         only: Vec::new(),
+        colours: Vec::new(),
         patients: Vec::new(),
         vjepa_lora: None,
         lora_blocks: 8,
@@ -213,6 +216,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--out" => out.out = Some(value.clone()),
             "--scores" => out.scores = Some(value.clone()),
             "--only" => out.only = value.split(',').map(String::from).collect(),
+            "--colours" => {
+                out.colours = value
+                    .split(',')
+                    .map(|hex| {
+                        let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
+                        Some([(n >> 16) as f32 / 255.0, (n >> 8 & 255) as f32 / 255.0, (n & 255) as f32 / 255.0])
+                    })
+                    .collect::<Option<_>>()
+                    .ok_or("--colours needs colours like ffcc33,8ab4f8")?
+            }
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--sadl-weight" => out.sadl_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--sadl-weight needs a number, 0 or more")?,
