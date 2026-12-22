@@ -12,10 +12,15 @@ pub struct Frame {
     pub position: [f64; 3],
     /// Voxels set in this frame.
     pub voxels: usize,
+    /// Voxels set per block of a `grid x grid` division of the frame, row
+    /// by row; empty if the grid does not divide the frame.
+    pub blocks: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segmentation {
+    pub rows: usize,
+    pub cols: usize,
     /// (Segment Number, Segment Label)
     pub segments: Vec<(u16, String)>,
     pub frames: Vec<Frame>,
@@ -45,8 +50,34 @@ pub fn count_set(pixels: &[u8], index: usize, voxels: usize, bits: u16) -> Optio
     }
 }
 
+/// Voxels set per block of a `grid x grid` division of frame `index`.
+pub fn count_blocks(pixels: &[u8], index: usize, rows: usize, cols: usize, bits: u16, grid: usize) -> Vec<u32> {
+    let mut blocks = vec![0u32; grid * grid];
+    let (bh, bw) = (rows / grid, cols / grid);
+    let start = index * rows * cols;
+    let mut hit = |voxel: usize| blocks[(voxel / cols) / bh * grid + (voxel % cols) / bw] += 1;
+    match bits {
+        8 => {
+            for (voxel, value) in pixels[start..start + rows * cols].iter().enumerate() {
+                if *value != 0 {
+                    hit(voxel);
+                }
+            }
+        }
+        _ => {
+            for bit in start..start + rows * cols {
+                let byte = pixels[bit / 8];
+                if byte != 0 && byte >> (bit % 8) & 1 == 1 {
+                    hit(bit - start);
+                }
+            }
+        }
+    }
+    blocks
+}
+
 /// Read a Segmentation object, or say why the file is not one this reads.
-pub fn read(path: &str) -> Result<Segmentation, String> {
+pub fn read(path: &str, grid: usize) -> Result<Segmentation, String> {
     let obj = dicom_object::open_file(path).map_err(|e| format!("{path}: {e}"))?;
     let text = |o: &InMemDicomObject, tag| -> Option<String> {
         Some(o.element(tag).ok()?.to_str().ok()?.trim().to_string())
@@ -90,9 +121,15 @@ pub fn read(path: &str) -> Result<Segmentation, String> {
             .ok_or_else(|| format!("{path}: frame {index} has no position"))?;
         let voxels = count_set(&pixels, index, voxels, bits)
             .ok_or_else(|| format!("{path}: frame {index} is outside the pixel data ({bits} bit)"))?;
-        frames.push(Frame { segment, position, voxels });
+        let (rows, cols) = (rows as usize, cols as usize);
+        let blocks = if voxels > 0 && grid > 0 && rows % grid == 0 && cols % grid == 0 {
+            count_blocks(&pixels, index, rows, cols, bits, grid)
+        } else {
+            Vec::new()
+        };
+        frames.push(Frame { segment, position, voxels, blocks });
     }
-    Ok(Segmentation { segments, frames })
+    Ok(Segmentation { rows: rows as usize, cols: cols as usize, segments, frames })
 }
 
 #[cfg(test)]
@@ -109,5 +146,9 @@ mod tests {
         assert_eq!(count_set(&pixels, 2, 12, 1), None);
         assert_eq!(count_set(&pixels, 0, 8, 1), Some(1));
         assert_eq!(count_set(&[0, 3, 0, 0, 9, 1], 1, 3, 8), Some(2));
+        // One 4 x 4 frame, bit-packed, after one frame of padding: voxels
+        // (0,0), (1,3) and (3,3) are set; blocks are 2 x 2.
+        let frame = [0, 0, 0b1000_0001, 0b1000_0000];
+        assert_eq!(super::count_blocks(&frame, 1, 4, 4, 1, 2), [1, 1, 0, 1]);
     }
 }

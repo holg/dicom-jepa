@@ -3,22 +3,28 @@
 //!
 //! * `align`: no labels. Every clip of one held-out patient is matched to
 //!   its nearest clip (cosine) in another held-out patient; if the encoder
-//!   has learnt anatomy, the match sits at a similar relative height in the
-//!   scan.
-//! * `probe`: a linear probe. Each clip is labelled by whether the tumour
-//!   segmentation touches it; logistic regression is fitted on the training
-//!   patients' frozen embeddings and scored by AUROC on the held-out ones.
+//!   has learnt anatomy, the match sits at a similar place in the body.
+//!   Place is measured twice: as relative height in the scan, and in mm
+//!   below the top of the lungs.
+//! * `probe`: linear probes for the tumour segmentation, on clips (does the
+//!   tumour touch this clip?) and on tokens (does it fill this token?).
 //!
-//! One embedding per clip: the mean over all its tokens.
+//! The probe protocol: logistic regression; features standardised on the
+//! rows it is fitted on; the L2 penalty chosen by cross-validation over
+//! folds of whole training patients; scores on the held-out patients with
+//! intervals from resampling whole patients. Nothing is chosen on the
+//! held-out patients.
 
 use crate::mini::{load_encoder, patchify, positions, Encoder, MiniConfig, Rng};
 use crate::model;
-use crate::train::{common, corpus_patients, load_patient, patient_folders, split, Patient};
+use crate::train::{corpus_patients, load_patient, patient_folders, split, Patient, GRID};
 use crate::volume::tubelets;
 use crate::{device, weights, Options, MEAN, STD};
 use burn::module::Module;
 use burn::tensor::{Device, Tensor, TensorData};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 struct Mini {
@@ -34,11 +40,12 @@ impl Mini {
         Mini { encoder, c, stats, pos: positions(&c, c.width, device), device: device.clone() }
     }
 
-    /// One embedding per clip of `data` (`depth * image^2` values).
-    fn clips(&self, data: &[f32], cuts: &[Range<usize>]) -> Result<Vec<Vec<f32>>, String> {
+    /// Every token of every clip of `data` (`depth * image^2` values):
+    /// `clips * tokens * width` values.
+    fn tokens(&self, data: &[f32], cuts: &[Range<usize>]) -> Result<Vec<f32>, String> {
         let c = &self.c;
         let frame = c.image * c.image;
-        let mut out = Vec::with_capacity(cuts.len());
+        let mut out = Vec::with_capacity(cuts.len() * c.tokens() * c.width);
         for batch in cuts.chunks(16) {
             let mut patches = Vec::with_capacity(batch.len() * c.tokens() * c.patch_len());
             for cut in batch {
@@ -48,15 +55,35 @@ impl Mini {
                 TensorData::new(patches, [batch.len(), c.tokens(), c.patch_len()]),
                 &self.device,
             );
-            let pooled = self.encoder.forward(input, self.pos.clone(), None, c.heads).mean_dim(1);
-            let values: Vec<f32> = pooled.into_data().try_to_vec().map_err(|e| format!("{e:?}"))?;
+            let values: Vec<f32> = self
+                .encoder
+                .forward(input, self.pos.clone(), None, c.heads)
+                .into_data()
+                .try_to_vec()
+                .map_err(|e| format!("{e:?}"))?;
             if values.iter().any(|v| !v.is_finite()) {
                 return Err("the encoder produced NaN or infinite values".into());
             }
-            out.extend(values.chunks_exact(c.width).map(<[f32]>::to_vec));
+            out.extend(values);
         }
         Ok(out)
     }
+}
+
+/// The mean of each run of `count` rows of `width` values.
+fn pooled(tokens: &[f32], count: usize, width: usize) -> Vec<Vec<f32>> {
+    tokens
+        .chunks_exact(count * width)
+        .map(|clip| {
+            let mut mean = vec![0f32; width];
+            for token in clip.chunks_exact(width) {
+                for (m, v) in mean.iter_mut().zip(token) {
+                    *m += v / count as f32;
+                }
+            }
+            mean
+        })
+        .collect()
 }
 
 /// The saved encoder and an untrained one of the same shape.
@@ -85,6 +112,46 @@ fn encoders(options: &Options, device: &Device) -> Result<(Mini, Mini, crate::mi
 /// Relative height of a clip's centre in its scan, `0..=1`.
 fn height(cut: &Range<usize>, depth: usize) -> f64 {
     (cut.start + cut.end) as f64 / 2.0 / depth as f64
+}
+
+/// The slices that show lung: the longest run in which the area of
+/// lung-like voxels rises clearly above what every slice of the scan has.
+/// Table, padding and skin give each slice a constant such area (some
+/// 200 cm2 in NSCLC-Radiomics), so the smallest value of the scan is
+/// taken as that background and the lungs must add 40 % of their largest
+/// addition to it.
+fn lung_range(patient: &Patient) -> Option<Range<usize>> {
+    let largest = patient.lung_area.iter().copied().fold(0f32, f32::max);
+    let background = patient.lung_area.iter().copied().fold(f32::INFINITY, f32::min);
+    if largest - background < 5000.0 {
+        return None;
+    }
+    let min_area = background + 0.4 * (largest - background);
+    let mut best: Option<Range<usize>> = None;
+    let mut start = None;
+    for (z, area) in patient.lung_area.iter().copied().chain([0.0]).enumerate() {
+        match (start, area >= min_area) {
+            (None, true) => start = Some(z),
+            (Some(s), false) => {
+                if best.as_ref().is_none_or(|b| z - s > b.len()) {
+                    best = Some(s..z);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    best.filter(|b| b.len() >= 8)
+}
+
+/// How far the centre of `cut` lies below the top of the lungs, in mm
+/// (negative above it).
+fn below_apex(patient: &Patient, lungs: &Range<usize>, cut: &Range<usize>) -> f64 {
+    // The slice normal points to the head or to the feet.
+    let up = if patient.normal[2] >= 0.0 { 1.0 } else { -1.0 };
+    let (a, b) = (patient.z[lungs.start] * up, patient.z[lungs.end - 1] * up);
+    let centre = (patient.z[cut.start] + patient.z[cut.end - 1]) / 2.0 * up;
+    a.max(b) - centre
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -131,30 +198,42 @@ fn spearman(a: &[f64], b: &[f64]) -> f64 {
     pearson(&ranks(a), &ranks(b))
 }
 
-/// Area under the ROC curve: the chance that a positive scores above a
-/// negative, ties counting half.
-fn auroc(scores: &[f64], labels: &[bool]) -> f64 {
-    let positives = labels.iter().filter(|l| **l).count();
-    let negatives = labels.len() - positives;
-    if positives == 0 || negatives == 0 {
-        return f64::NAN;
+/// Concordant (positive above negative, ties half) and all
+/// positive-negative pairs.
+fn pairs(scores: &[f64], labels: &[bool]) -> (f64, f64) {
+    let positives = labels.iter().filter(|l| **l).count() as f64;
+    let negatives = labels.len() as f64 - positives;
+    if positives == 0.0 || negatives == 0.0 {
+        return (0.0, 0.0);
     }
     let ranks = ranks(scores);
     let sum: f64 = ranks.iter().zip(labels).filter(|(_, l)| **l).map(|(r, _)| r).sum();
-    (sum - positives as f64 * (positives as f64 + 1.0) / 2.0) / (positives as f64 * negatives as f64)
+    (sum - positives * (positives + 1.0) / 2.0, positives * negatives)
+}
+
+/// Area under the ROC curve: the chance that a positive scores above a
+/// negative.
+fn auroc(scores: &[f64], labels: &[bool]) -> f64 {
+    let (concordant, all) = pairs(scores, labels);
+    if all == 0.0 {
+        f64::NAN
+    } else {
+        concordant / all
+    }
 }
 
 /// What the nearest-neighbour matching between patients gives.
 struct Alignment {
     median_error: f64,
-    within_10: f64,
+    within: f64,
     spearman: f64,
     chance_error: f64,
     queries: usize,
 }
 
-/// `patients[p]` holds (relative height, embedding) per clip.
-fn alignment(patients: &[Vec<(f64, Vec<f32>)>], rng: &mut Rng) -> Alignment {
+/// `patients[p]` holds (place, embedding) per clip; a match is good when
+/// the places differ by at most `tolerance`.
+fn alignment(patients: &[Vec<(f64, Vec<f32>)>], tolerance: f64, rng: &mut Rng) -> Alignment {
     // Centre on the mean over all clips, then compare by cosine.
     let width = patients[0][0].1.len();
     let count: usize = patients.iter().map(Vec::len).sum();
@@ -200,7 +279,7 @@ fn alignment(patients: &[Vec<(f64, Vec<f32>)>], rng: &mut Rng) -> Alignment {
         }
     }
     Alignment {
-        within_10: errors.iter().filter(|e| **e <= 0.1).count() as f64 / errors.len() as f64,
+        within: errors.iter().filter(|e| **e <= tolerance).count() as f64 / errors.len() as f64,
         queries: errors.len(),
         median_error: median(&mut errors),
         chance_error: median(&mut chance),
@@ -220,82 +299,156 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     let (patients, step_mm) = corpus_patients(&options, &c)?;
     let (_, held_out) = split(patients, hold_out, |p| p.prepared.label.as_str())?;
     let stride = options.stride.unwrap_or(4);
+    let lungs: Vec<Option<Range<usize>>> = held_out.iter().map(lung_range).collect();
+    let extents: Vec<String> = held_out
+        .iter()
+        .zip(&lungs)
+        .filter_map(|(p, l)| l.as_ref().map(|l| format!("{:.0}", l.len() as f64 * p.step)))
+        .collect();
     println!(
         "clips       {} slices ({:.0} mm) every {stride} slices; one embedding per clip, the mean of its tokens",
         c.frames,
         c.frames as f64 * step_mm
     );
     println!("matching    each clip to its nearest clip (cosine) in every other held-out patient");
-    println!("            error = difference in relative height in the scan, 0 % bottom to 100 % top");
+    println!(
+        "lungs       found in {} of {} held-out patients; extent in mm: {}",
+        extents.len(),
+        held_out.len(),
+        extents.join(" ")
+    );
     for (name, model) in [("random init", &random), ("trained", &trained)] {
-        let mut per_patient = Vec::new();
-        for patient in &held_out {
-            let cuts = tubelets(patient.prepared.depth, c.frames, stride);
-            let embeddings = model.clips(&patient.prepared.data, &cuts)?;
-            per_patient.push(
-                cuts.iter()
-                    .map(|cut| height(cut, patient.prepared.depth))
-                    .zip(embeddings)
-                    .collect::<Vec<_>>(),
-            );
+        let (mut by_height, mut by_apex) = (Vec::new(), Vec::new());
+        for (patient, lungs) in held_out.iter().zip(&lungs) {
+            let depth = patient.prepared.depth;
+            let cuts = tubelets(depth, c.frames, stride);
+            let embeddings = pooled(&model.tokens(&patient.prepared.data, &cuts)?, c.tokens(), c.width);
+            by_height.push(cuts.iter().map(|cut| height(cut, depth)).zip(embeddings.iter().cloned()).collect::<Vec<_>>());
+            if let Some(lungs) = lungs {
+                by_apex.push(cuts.iter().map(|cut| below_apex(patient, lungs, cut)).zip(embeddings).collect::<Vec<_>>());
+            }
         }
-        let a = alignment(&per_patient, &mut Rng(options.seed.max(1) ^ 0x5DEE_CE66));
+        let seed = options.seed.max(1) ^ 0x5DEE_CE66;
+        let a = alignment(&by_height, 0.1, &mut Rng(seed));
         println!(
-            "{name:<12}median error {:>5.1} %   within 10 %: {:>4.1} % of matches   rank correlation {:+.3}   ({} matches; a random match: {:.1} %)",
+            "{name:<12}relative height: median error {:>5.1} %, within 10 %: {:>4.1} %, rank correlation {:+.3} ({} matches; random match {:.1} %)",
             100.0 * a.median_error,
-            100.0 * a.within_10,
+            100.0 * a.within,
             a.spearman,
             a.queries,
             100.0 * a.chance_error
         );
+        if by_apex.len() >= 2 {
+            let a = alignment(&by_apex, 30.0, &mut Rng(seed));
+            println!(
+                "{name:<12}mm below lung top: median error {:>5.1} mm, within 30 mm: {:>4.1} %, rank correlation {:+.3} ({} matches; random match {:.1} mm)",
+                a.median_error,
+                100.0 * a.within,
+                a.spearman,
+                a.queries,
+                a.chance_error
+            );
+        }
     }
     Ok(())
 }
 
-/// Logistic regression on standardised features, Adam, L2 penalty. Returns
-/// the scores of the training and the test rows.
-fn logistic(train: &[Vec<f32>], labels: &[bool], test: &[Vec<f32>]) -> (Vec<f64>, Vec<f64>) {
-    let (n, d) = (train.len(), train[0].len());
+/// Feature rows of one width.
+#[derive(Clone)]
+struct Rows {
+    width: usize,
+    data: Vec<f32>,
+}
+
+impl Rows {
+    fn new(width: usize) -> Rows {
+        Rows { width, data: Vec::new() }
+    }
+
+    fn len(&self) -> usize {
+        self.data.len() / self.width
+    }
+
+    fn row(&self, i: usize) -> &[f32] {
+        &self.data[i * self.width..(i + 1) * self.width]
+    }
+
+    /// Each row of `self` followed by the same row of `other`.
+    fn beside(&self, other: &Rows) -> Rows {
+        let mut out = Rows::new(self.width + other.width);
+        for i in 0..self.len() {
+            out.data.extend_from_slice(self.row(i));
+            out.data.extend_from_slice(other.row(i));
+        }
+        out
+    }
+}
+
+/// A fitted logistic regression with the standardisation it was fitted on.
+struct Fit {
+    mean: Vec<f32>,
+    scale: Vec<f32>,
+    weights: Vec<f32>,
+    bias: f32,
+}
+
+impl Fit {
+    fn score(&self, row: &[f32]) -> f64 {
+        let mut sum = self.bias;
+        for j in 0..row.len() {
+            sum += self.weights[j] * (row[j] - self.mean[j]) * self.scale[j];
+        }
+        sum as f64
+    }
+}
+
+/// Logistic regression on the rows `on`, standardised on those rows only;
+/// Adam, full batch, penalty `l2 / 2 * |w|^2` on the mean loss.
+fn fit(x: &Rows, labels: &[bool], on: &[usize], l2: f32) -> Fit {
+    let (n, d) = (on.len(), x.width);
     let mut mean = vec![0f64; d];
-    let mut std = vec![0f64; d];
-    for row in train {
-        for (m, v) in mean.iter_mut().zip(row) {
+    let mut var = vec![0f64; d];
+    for i in on {
+        for (m, v) in mean.iter_mut().zip(x.row(*i)) {
             *m += *v as f64 / n as f64;
         }
     }
-    for row in train {
-        for ((s, m), v) in std.iter_mut().zip(&mean).zip(row) {
+    for i in on {
+        for ((s, m), v) in var.iter_mut().zip(&mean).zip(x.row(*i)) {
             *s += (*v as f64 - m).powi(2) / n as f64;
         }
     }
-    let scale = |rows: &[Vec<f32>]| -> Vec<Vec<f64>> {
-        rows.iter()
-            .map(|row| row.iter().enumerate().map(|(j, v)| (*v as f64 - mean[j]) / std[j].sqrt().max(1e-9)).collect())
-            .collect()
-    };
-    let (x, x_test) = (scale(train), scale(test));
-    let score = |w: &[f64], bias: f64, row: &[f64]| bias + w.iter().zip(row).map(|(a, b)| a * b).sum::<f64>();
-    let (mut w, mut bias) = (vec![0f64; d], 0f64);
-    let (mut m, mut v) = (vec![0f64; d + 1], vec![0f64; d + 1]);
-    const L2: f64 = 1e-2;
-    const LR: f64 = 0.02;
-    for step in 1..=400 {
-        let mut grad = vec![0f64; d + 1];
-        for (row, label) in x.iter().zip(labels) {
-            let p = 1.0 / (1.0 + (-score(&w, bias, row)).exp());
-            let delta = (p - if *label { 1.0 } else { 0.0 }) / n as f64;
-            for (g, value) in grad.iter_mut().zip(row) {
-                *g += delta * value;
+    let mean: Vec<f32> = mean.iter().map(|m| *m as f32).collect();
+    let scale: Vec<f32> = var.iter().map(|v| 1.0 / (v.sqrt().max(1e-9) as f32)).collect();
+    let mut z = Vec::with_capacity(n * d);
+    for i in on {
+        z.extend(x.row(*i).iter().enumerate().map(|(j, v)| (v - mean[j]) * scale[j]));
+    }
+    let targets: Vec<f32> = on.iter().map(|i| if labels[*i] { 1.0 } else { 0.0 }).collect();
+    let (mut w, mut bias) = (vec![0f32; d], 0f32);
+    let (mut m, mut v) = (vec![0f32; d + 1], vec![0f32; d + 1]);
+    const LR: f32 = 0.02;
+    for step in 1..=300 {
+        let mut grad = vec![0f32; d + 1];
+        for (row, target) in z.chunks_exact(d).zip(&targets) {
+            let mut s = bias;
+            for j in 0..d {
+                s += w[j] * row[j];
+            }
+            let delta = (1.0 / (1.0 + (-s).exp()) - target) / n as f32;
+            for j in 0..d {
+                grad[j] += delta * row[j];
             }
             grad[d] += delta;
         }
-        for j in 0..d {
-            grad[j] += L2 * w[j];
-        }
+        let (c1, c2) = (1.0 - 0.9f32.powi(step), 1.0 - 0.999f32.powi(step));
         for j in 0..=d {
+            if j < d {
+                grad[j] += l2 * w[j];
+            }
             m[j] = 0.9 * m[j] + 0.1 * grad[j];
             v[j] = 0.999 * v[j] + 0.001 * grad[j] * grad[j];
-            let update = LR * (m[j] / (1.0 - 0.9f64.powi(step))) / ((v[j] / (1.0 - 0.999f64.powi(step))).sqrt() + 1e-8);
+            let update = LR * (m[j] / c1) / ((v[j] / c2).sqrt() + 1e-8);
             if j < d {
                 w[j] -= update;
             } else {
@@ -303,23 +456,132 @@ fn logistic(train: &[Vec<f32>], labels: &[bool], test: &[Vec<f32>]) -> (Vec<f64>
             }
         }
     }
-    (
-        x.iter().map(|row| score(&w, bias, row)).collect(),
-        x_test.iter().map(|row| score(&w, bias, row)).collect(),
-    )
+    Fit { mean, scale, weights: w, bias }
 }
 
-/// Slice indices of a patient's stack that the tumour segmentation touches.
-fn tumour_slices(patient: &Patient) -> Result<Vec<bool>, String> {
+const PENALTIES: [f32; 7] = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0];
+const FOLDS: usize = 5;
+
+/// Choose the penalty by cross-validation over folds of whole patients,
+/// then fit on all rows. Returns the fit, the penalty and its mean
+/// cross-validated AUROC.
+fn fit_with_cv(x: &Rows, labels: &[bool], patient: &[usize]) -> (Fit, f32, f64) {
+    let mut ids: Vec<usize> = patient.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let fold_of = |p: usize| ids.binary_search(&p).unwrap_or(0) % FOLDS;
+    let jobs: Vec<(usize, usize)> = (0..PENALTIES.len()).flat_map(|l| (0..FOLDS).map(move |f| (l, f))).collect();
+    let results = Mutex::new(vec![vec![f64::NAN; FOLDS]; PENALTIES.len()]);
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let Some((l, f)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)).copied() else { break };
+                let (inside, outside): (Vec<usize>, Vec<usize>) = (0..x.len()).partition(|i| fold_of(patient[*i]) != f);
+                if inside.is_empty() || outside.is_empty() {
+                    continue;
+                }
+                let model = fit(x, labels, &inside, PENALTIES[l]);
+                let scores: Vec<f64> = outside.iter().map(|i| model.score(x.row(*i))).collect();
+                let truth: Vec<bool> = outside.iter().map(|i| labels[*i]).collect();
+                results.lock().unwrap()[l][f] = auroc(&scores, &truth);
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    let mean = |row: &Vec<f64>| {
+        let valid: Vec<f64> = row.iter().copied().filter(|v| v.is_finite()).collect();
+        if valid.is_empty() {
+            f64::NEG_INFINITY
+        } else {
+            valid.iter().sum::<f64>() / valid.len() as f64
+        }
+    };
+    let best = (0..PENALTIES.len())
+        .max_by(|a, b| mean(&results[*a]).total_cmp(&mean(&results[*b])))
+        .unwrap_or(0);
+    let all: Vec<usize> = (0..x.len()).collect();
+    (fit(x, labels, &all, PENALTIES[best]), PENALTIES[best], mean(&results[best]))
+}
+
+/// `metric` on `count` resamples of whole patients (with replacement); each
+/// resample is the row indices of the drawn patients, repeats included.
+/// The same seed draws the same patients, so two metrics can be compared
+/// resample by resample.
+fn bootstrap(patient: &[usize], count: usize, seed: u64, metric: &dyn Fn(&[usize]) -> f64) -> Vec<f64> {
+    let mut ids: Vec<usize> = patient.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let rows_of: Vec<Vec<usize>> = ids
+        .iter()
+        .map(|id| (0..patient.len()).filter(|i| patient[*i] == *id).collect())
+        .collect();
+    let mut rng = Rng(seed.max(1) ^ 0xB007_57A9);
+    (0..count)
+        .map(|_| {
+            let mut rows = Vec::new();
+            for _ in 0..ids.len() {
+                rows.extend_from_slice(&rows_of[rng.below(ids.len())]);
+            }
+            metric(&rows)
+        })
+        .collect()
+}
+
+/// The 2.5th and 97.5th percentile of the finite values.
+fn interval(values: &[f64]) -> (f64, f64) {
+    let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return (f64::NAN, f64::NAN);
+    }
+    v.sort_by(f64::total_cmp);
+    (v[(v.len() as f64 * 0.025) as usize], v[((v.len() as f64 * 0.975) as usize).min(v.len() - 1)])
+}
+
+/// AUROC over the rows `rows`.
+fn auroc_on(scores: &[f64], labels: &[bool], rows: &[usize]) -> f64 {
+    let s: Vec<f64> = rows.iter().map(|i| scores[*i]).collect();
+    let l: Vec<bool> = rows.iter().map(|i| labels[*i]).collect();
+    auroc(&s, &l)
+}
+
+/// AUROC within groups: only pairs of a positive and a negative from the
+/// same group count.
+fn auroc_within(scores: &[f64], labels: &[bool], group: &[usize], rows: &[usize]) -> f64 {
+    let mut order: Vec<usize> = rows.to_vec();
+    order.sort_by_key(|i| group[*i]);
+    let (mut concordant, mut all) = (0.0, 0.0);
+    for run in order.chunk_by(|a, b| group[*a] == group[*b]) {
+        let s: Vec<f64> = run.iter().map(|i| scores[*i]).collect();
+        let l: Vec<bool> = run.iter().map(|i| labels[*i]).collect();
+        let (c, a) = pairs(&s, &l);
+        concordant += c;
+        all += a;
+    }
+    if all == 0.0 {
+        f64::NAN
+    } else {
+        concordant / all
+    }
+}
+
+/// Voxels of tumour per `GRID x GRID` block of every slice of the stack
+/// (`depth * GRID * GRID` counts) and the voxels one block holds.
+fn tumour_blocks(patient: &Patient) -> Result<(Vec<u32>, usize), String> {
     let mut last = "no segmentation file in the folder".to_string();
     for path in &patient.multi_frame {
-        let seg = match crate::seg::read(path) {
+        let seg = match crate::seg::read(path, GRID) {
             Ok(seg) => seg,
             Err(why) => {
                 last = why;
                 continue;
             }
         };
+        if (seg.rows, seg.cols) != patient.grid || seg.rows % GRID != 0 || seg.cols % GRID != 0 {
+            last = format!("segmentation is {} x {}, the stack is not", seg.cols, seg.rows);
+            continue;
+        }
         let wanted: Vec<u16> = seg
             .segments
             .iter()
@@ -336,7 +598,7 @@ fn tumour_slices(patient: &Patient) -> Result<Vec<bool>, String> {
             );
             continue;
         }
-        let mut touched = vec![false; patient.z.len()];
+        let mut blocks = vec![0u32; patient.z.len() * GRID * GRID];
         let (mut frames, mut unmatched) = (0, 0);
         for frame in seg.frames.iter().filter(|f| wanted.contains(&f.segment) && f.voxels > 0) {
             frames += 1;
@@ -348,7 +610,11 @@ fn tumour_slices(patient: &Patient) -> Result<Vec<bool>, String> {
                 .min_by(|a, b| (a.1 - z).abs().total_cmp(&(b.1 - z).abs()))
                 .filter(|(_, slice)| (*slice - z).abs() <= 0.5 * patient.step + 0.01);
             match nearest {
-                Some((index, _)) => touched[index] = true,
+                Some((index, _)) => {
+                    for (total, part) in blocks[index * GRID * GRID..].iter_mut().zip(&frame.blocks) {
+                        *total += part;
+                    }
+                }
                 None => unmatched += 1,
             }
         }
@@ -360,15 +626,139 @@ fn tumour_slices(patient: &Patient) -> Result<Vec<bool>, String> {
             last = format!("{unmatched} of {frames} tumour frames lie on no slice of the stack");
             continue;
         }
-        return Ok(touched);
+        return Ok((blocks, seg.rows / GRID * (seg.cols / GRID)));
     }
     Err(last)
 }
 
-/// One patient's clips: label, and one feature vector per feature set.
-struct Probed {
-    labels: Vec<bool>,
-    features: Vec<Vec<Vec<f32>>>,
+/// What the probe keeps per row besides its features.
+#[derive(Default)]
+struct Meta {
+    label: Vec<bool>,
+    patient: Vec<usize>,
+    /// Clips: 0. Tokens: one id per (patient, clip, depth layer).
+    group: Vec<usize>,
+    /// The clip a token belongs to; for clips, their own index.
+    clip: Vec<usize>,
+    /// The clip overlaps the lungs.
+    thorax: Vec<bool>,
+    /// Tokens the segmentation only grazes: scored, not judged.
+    ignore: Vec<bool>,
+}
+
+/// One table of rows with every feature set over them.
+struct Table {
+    meta: Meta,
+    features: Vec<Rows>,
+}
+
+impl Table {
+    fn new(widths: &[usize]) -> Table {
+        Table { meta: Meta::default(), features: widths.iter().map(|w| Rows::new(*w)).collect() }
+    }
+}
+
+/// A token is positive when the tumour fills at least this share of it.
+const POSITIVE_SHARE: f64 = 0.05;
+/// Tokens kept per training patient and class.
+const TOKENS_PER_CLASS: usize = 150;
+/// A token is inside the body or the lungs, not in the air around the
+/// patient, when its mean is above this.
+const BODY_HU: f32 = -950.0;
+
+fn print_scores(
+    title: &str,
+    names: &[String],
+    train: &Table,
+    test: &Table,
+    keep: &dyn Fn(&Meta, usize) -> bool,
+    within_group: bool,
+    resamples: usize,
+    seed: u64,
+) -> Vec<(Fit, Vec<f64>)> {
+    let train_rows: Vec<usize> = (0..train.meta.label.len()).filter(|i| keep(&train.meta, *i)).collect();
+    let test_rows: Vec<usize> = (0..test.meta.label.len()).filter(|i| keep(&test.meta, *i)).collect();
+    let share = |meta: &Meta, rows: &[usize]| {
+        100.0 * rows.iter().filter(|i| meta.label[**i]).count() as f64 / rows.len().max(1) as f64
+    };
+    println!("{title}");
+    println!(
+        "  train {} rows, {:.0} % positive; held out {} rows, {:.0} % positive",
+        train_rows.len(),
+        share(&train.meta, &train_rows),
+        test_rows.len(),
+        share(&test.meta, &test_rows)
+    );
+    println!(
+        "  {:<34}{:>6}{:>9}{:>8}{:>8}   {:<22}{}",
+        "features",
+        "width",
+        "penalty",
+        "cv",
+        "train",
+        "held out [95 % interval]",
+        if within_group { "   same slab only" } else { "" }
+    );
+    // Rows renumbered to the kept ones, so the fit sees nothing else.
+    let sub = |table: &Table, rows: &[usize], index: usize| -> (Rows, Vec<bool>, Vec<usize>, Vec<usize>) {
+        let source = &table.features[index];
+        let mut out = Rows::new(source.width);
+        for i in rows {
+            out.data.extend_from_slice(source.row(*i));
+        }
+        (
+            out,
+            rows.iter().map(|i| table.meta.label[*i]).collect(),
+            rows.iter().map(|i| table.meta.patient[*i]).collect(),
+            rows.iter().map(|i| table.meta.group[*i]).collect(),
+        )
+    };
+    let mut fits = Vec::new();
+    let mut samples: Vec<Vec<f64>> = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let (x, labels, patient, _) = sub(train, &train_rows, index);
+        let (x_test, test_labels, test_patient, test_group) = sub(test, &test_rows, index);
+        let (model, penalty, cv) = fit_with_cv(&x, &labels, &patient);
+        let train_scores: Vec<f64> = (0..x.len()).map(|i| model.score(x.row(i))).collect();
+        let scores: Vec<f64> = (0..x_test.len()).map(|i| model.score(x_test.row(i))).collect();
+        let all: Vec<usize> = (0..scores.len()).collect();
+        let boot = bootstrap(&test_patient, resamples, seed, &|rows| auroc_on(&scores, &test_labels, rows));
+        let (lo, hi) = interval(&boot);
+        let within = if within_group {
+            let boot = bootstrap(&test_patient, resamples, seed, &|rows| auroc_within(&scores, &test_labels, &test_group, rows));
+            let (lo, hi) = interval(&boot);
+            format!("   {:.3} [{lo:.2}, {hi:.2}]", auroc_within(&scores, &test_labels, &test_group, &all))
+        } else {
+            String::new()
+        };
+        println!(
+            "  {name:<34}{:>6}{penalty:>9}{cv:>8.3}{:>8.3}   {:.3} [{lo:.2}, {hi:.2}]      {within}",
+            x.width,
+            auroc(&train_scores, &labels),
+            auroc(&scores, &test_labels),
+        );
+        samples.push(boot);
+        // Scores for every row of the test table, kept or not.
+        let every: Vec<f64> = (0..test.meta.label.len()).map(|i| model.score(test.features[index].row(i))).collect();
+        fits.push((model, every));
+    }
+    // Differences on the same resamples of patients.
+    let difference = |a: usize, b: usize| {
+        let d: Vec<f64> = samples[a].iter().zip(&samples[b]).map(|(x, y)| x - y).collect();
+        let (lo, hi) = interval(&d);
+        let mean = d.iter().copied().filter(|v| v.is_finite()).sum::<f64>() / d.iter().filter(|v| v.is_finite()).count().max(1) as f64;
+        println!("  {} minus {}: {mean:+.3} [{lo:+.2}, {hi:+.2}]", names[a], names[b]);
+    };
+    for a in 1..names.len() {
+        difference(a, 0);
+    }
+    if let (Some(r), Some(t)) = (
+        names.iter().position(|n| n == "MiniJepa3D, random init"),
+        names.iter().position(|n| n == "MiniJepa3D, trained"),
+    ) {
+        difference(t, r);
+    }
+    fits
 }
 
 pub fn probe_command(mut options: Options) -> Result<(), String> {
@@ -377,109 +767,315 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let (random, trained, saved) = encoders(&options, &device)?;
     options.window = saved.window;
     let c = saved.config;
+    let (gd, gh, gw) = c.grid();
+    if (gh, gw) != (GRID, GRID) {
+        return Err(format!("the token probe needs a {GRID} x {GRID} token grid in plane"));
+    }
     let vjepa = match &options.vjepa {
         Some(path) => {
             let mut checkpoint = weights::Checkpoint::open(path)
                 .map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
-            Some(model::Encoder::load(&mut checkpoint, model::Config::VIT_L_256, &device)?)
+            let config = model::Config::VIT_L_256;
+            if config.grid() != 2 * GRID || c.frames / config.tubelet != gd {
+                return Err("V-JEPA 2 tokens do not pool onto the MiniJepa3D token grid".into());
+            }
+            Some(model::Encoder::load(&mut checkpoint, config, &device)?)
         }
         None => None,
     };
     let large = model::Config::VIT_L_256.image;
-    let mut names = vec!["relative height", "MiniJepa3D, random init", "MiniJepa3D, trained"];
-    if vjepa.is_some() {
-        names.push("V-JEPA 2 ViT-L, frozen");
-    }
+    let wide = model::Config::VIT_L_256.hidden;
     let stride = options.stride.unwrap_or(8);
+    let seed = options.seed;
 
+    // First pass: which patients are usable, and which are held out.
+    let (patients, step_mm) = corpus_patients(&options, &c)?;
+    let names: Vec<String> = patients.iter().map(|p| p.prepared.label.clone()).collect();
+    drop(patients);
+    let (training_names, _) = split(names.clone(), hold_out, |n| n.as_str())?;
     let folders = patient_folders(&options.study)?;
-    let started = Instant::now();
-    let mut usable = Vec::new();
+
+    let mut clip_names: Vec<String> = ["height", "MiniJepa3D, random init", "MiniJepa3D, trained"].map(String::from).to_vec();
+    let mut token_names: Vec<String> =
+        ["position", "position, mean and spread of HU", "MiniJepa3D, random init", "MiniJepa3D, trained"].map(String::from).to_vec();
+    let mut clip_widths = vec![2, c.width, c.width];
+    let mut token_widths = vec![6, 8, c.width, c.width];
+    if vjepa.is_some() {
+        clip_names.push("V-JEPA 2 ViT-L, frozen".into());
+        token_names.push("V-JEPA 2 ViT-L, frozen".into());
+        clip_widths.push(wide);
+        token_widths.push(wide);
+    }
+    let mut clips = [Table::new(&clip_widths), Table::new(&clip_widths)];
+    let mut tokens = [Table::new(&token_widths), Table::new(&token_widths)];
     let mut skipped = Vec::new();
-    for folder in &folders {
-        let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        let result = (|| -> Result<(Patient, Probed), String> {
+    let mut rng = Rng(seed.max(1) ^ 0x70CE_4A11);
+    let (mut clip_count, mut slab_count) = (0usize, 0usize);
+    let (mut tumour_hu, mut other_hu) = ((0f64, 0usize), (0f64, 0usize));
+    let started = Instant::now();
+
+    for (id, name) in names.iter().enumerate() {
+        let Some(folder) = folders.iter().find(|f| f.file_name().and_then(|n| n.to_str()) == Some(name.as_str())) else {
+            continue;
+        };
+        let side = if training_names.contains(name) { 0 } else { 1 };
+        let result = (|| -> Result<(), String> {
             let mut patient = load_patient(folder, &options, &c, vjepa.as_ref().map(|_| large))?;
-            let touched = tumour_slices(&patient)?;
+            let (blocks, block_voxels) = tumour_blocks(&patient)?;
+            if patient.coarse.is_empty() {
+                return Err("the image does not divide into the token grid".into());
+            }
             let depth = patient.prepared.depth;
+            let lungs = lung_range(&patient);
             let cuts = tubelets(depth, c.frames, stride);
-            let labels: Vec<bool> = cuts.iter().map(|cut| touched[cut.clone()].iter().any(|t| *t)).collect();
-            let mut features = vec![
-                cuts.iter()
-                    .map(|cut| {
-                        let h = height(cut, depth) as f32;
-                        vec![h, h * h]
-                    })
-                    .collect::<Vec<_>>(),
-                random.clips(&patient.prepared.data, &cuts)?,
-                trained.clips(&patient.prepared.data, &cuts)?,
-            ];
+            let per_slice = GRID * GRID;
+            let mut listed: Vec<(usize, usize, usize, usize, bool, bool)> = Vec::new();
+
+            let random_tokens = random.tokens(&patient.prepared.data, &cuts)?;
+            let trained_tokens = trained.tokens(&patient.prepared.data, &cuts)?;
+            let mut vjepa_tokens = Vec::new();
             if let (Some(encoder), Some(data)) = (&vjepa, patient.large.take()) {
                 let frame = large * large;
-                let mut rows = Vec::with_capacity(cuts.len());
                 for cut in &cuts {
                     let out = encoder.forward(&data[cut.start * frame..cut.end * frame], c.frames, MEAN, STD, options.head_chunk);
-                    let [tokens, width] = out.dims();
-                    let pooled: Vec<f32> = out
-                        .mean_dim(0)
-                        .reshape([width])
+                    // Onto the MiniJepa3D token grid: 2 x 2 tokens in plane become one.
+                    let values: Vec<f32> = out
+                        .reshape([gd, GRID, 2, GRID, 2, wide])
+                        .mean_dim(4)
+                        .mean_dim(2)
+                        .reshape([gd * GRID * GRID, wide])
                         .into_data()
                         .try_to_vec()
                         .map_err(|e| format!("{e:?}"))?;
-                    if tokens == 0 || pooled.iter().any(|v| !v.is_finite()) {
+                    if values.iter().any(|v| !v.is_finite()) {
                         return Err("V-JEPA 2 produced NaN or infinite values".into());
                     }
-                    rows.push(pooled);
+                    vjepa_tokens.extend(values);
                 }
-                features.push(rows);
             }
-            Ok((patient, Probed { labels, features }))
+            let count = c.tokens();
+            let mut clip_features = vec![
+                Vec::new(),
+                pooled(&random_tokens, count, c.width),
+                pooled(&trained_tokens, count, c.width),
+            ];
+            if vjepa.is_some() {
+                clip_features.push(pooled(&vjepa_tokens, count, wide));
+            }
+
+            for (index, cut) in cuts.iter().enumerate() {
+                let h = height(cut, depth) as f32;
+                let thorax = lungs.as_ref().is_some_and(|l| cut.start < l.end && l.start < cut.end);
+                let touched = blocks[cut.start * per_slice..cut.end * per_slice].iter().any(|b| *b > 0);
+                let clip_id = clip_count;
+                clip_count += 1;
+                let table = &mut clips[side];
+                table.meta.label.push(touched);
+                table.meta.patient.push(id);
+                table.meta.group.push(0);
+                table.meta.clip.push(clip_id);
+                table.meta.thorax.push(thorax);
+                table.meta.ignore.push(false);
+                table.features[0].data.extend([h, h * h]);
+                for (set, rows) in clip_features.iter().enumerate().skip(1) {
+                    table.features[set].data.extend_from_slice(&rows[index]);
+                }
+                if !thorax {
+                    continue;
+                }
+
+                // The tokens of this clip, in token order: deep, high, wide.
+                for d in 0..gd {
+                    for cell in 0..per_slice {
+                        let (mut tumour, mut mean) = (0u32, 0f32);
+                        for kt in 0..c.tubelet {
+                            let slice = cut.start + d * c.tubelet + kt;
+                            tumour += blocks[slice * per_slice + cell];
+                            mean += patient.coarse[(slice * per_slice + cell) * 2] / c.tubelet as f32;
+                        }
+                        if mean <= BODY_HU {
+                            continue;
+                        }
+                        let filled = tumour as f64 / (block_voxels * c.tubelet) as f64;
+                        let (positive, ignore) = (filled >= POSITIVE_SHARE, tumour > 0 && filled < POSITIVE_SHARE);
+                        if positive {
+                            tumour_hu = (tumour_hu.0 + mean as f64, tumour_hu.1 + 1);
+                        } else if !ignore {
+                            other_hu = (other_hu.0 + mean as f64, other_hu.1 + 1);
+                        }
+                        // Grazed tokens are kept for scoring clips on the
+                        // held-out side only.
+                        if side == 1 || !ignore {
+                            listed.push((index, clip_id, slab_count + d, d * per_slice + cell, positive, ignore));
+                        }
+                    }
+                }
+                slab_count += gd;
+            }
+
+            // Training patients: at most TOKENS_PER_CLASS tokens per class.
+            if side == 0 {
+                let mut sample = Vec::new();
+                for class in [false, true] {
+                    let mut rows: Vec<_> = listed.iter().copied().filter(|t| t.4 == class).collect();
+                    // A partial shuffle picks the sample.
+                    for k in 0..rows.len().min(TOKENS_PER_CLASS) {
+                        let other = k + rng.below(rows.len() - k);
+                        rows.swap(k, other);
+                        sample.push(rows[k]);
+                    }
+                }
+                listed = sample;
+            }
+            let table = &mut tokens[side];
+            for (index, clip_id, slab, token, positive, ignore) in listed {
+                let cut = &cuts[index];
+                let d = token / per_slice;
+                let (row, col) = ((token % per_slice) / GRID, token % GRID);
+                let (mut mean, mut square) = (0f32, 0f32);
+                for kt in 0..c.tubelet {
+                    let at = ((cut.start + d * c.tubelet + kt) * per_slice + token % per_slice) * 2;
+                    mean += patient.coarse[at] / c.tubelet as f32;
+                    square += patient.coarse[at + 1] / c.tubelet as f32;
+                }
+                let spread = (square - mean * mean).max(0.0).sqrt();
+                let th = ((cut.start + d * c.tubelet) as f32 + c.tubelet as f32 / 2.0) / depth as f32;
+                let (r, w) = ((row as f32 + 0.5) / GRID as f32, (col as f32 + 0.5) / GRID as f32);
+                table.meta.label.push(positive);
+                table.meta.patient.push(id);
+                table.meta.group.push(slab);
+                table.meta.clip.push(clip_id);
+                table.meta.thorax.push(true);
+                table.meta.ignore.push(ignore);
+                table.features[0].data.extend([th, th * th, r, r * r, w, w * w]);
+                table.features[1].data.extend([th, th * th, r, r * r, w, w * w, mean / 1000.0, spread / 1000.0]);
+                let at = index * count + token;
+                table.features[2].data.extend_from_slice(&random_tokens[at * c.width..(at + 1) * c.width]);
+                table.features[3].data.extend_from_slice(&trained_tokens[at * c.width..(at + 1) * c.width]);
+                if vjepa.is_some() {
+                    table.features[4].data.extend_from_slice(&vjepa_tokens[at * wide..(at + 1) * wide]);
+                }
+            }
+            Ok(())
         })();
-        match result {
-            Ok(found) => usable.push(found),
-            Err(why) => skipped.push(format!("{name}: {why}")),
+        if let Err(why) = result {
+            skipped.push(format!("{name}: {why}"));
         }
     }
-    let (kept, step_mm) = common(usable, &mut skipped).map_err(|e| format!("{}: {e}", options.study))?;
+
     println!(
-        "corpus      {} patients with a tumour segmentation of {} folders, on {backend}, {:.0} s",
-        kept.len(),
-        folders.len(),
-        started.elapsed().as_secs_f64()
+        "probe       {} patients on {backend}, features in {:.0} s; clips of {} slices ({:.0} mm) every {stride}",
+        names.len() - skipped.len(),
+        started.elapsed().as_secs_f64(),
+        c.frames,
+        c.frames as f64 * step_mm
     );
     for why in &skipped {
         println!("  skipped   {why}");
     }
-    let (training, held_out) = split(kept, hold_out, |p| p.0.prepared.label.as_str())?;
-    let labels = |set: &[(Patient, Probed)]| -> Vec<bool> { set.iter().flat_map(|p| p.1.labels.iter().copied()).collect() };
-    let (train_labels, test_labels) = (labels(&training), labels(&held_out));
-    let share = |l: &[bool]| 100.0 * l.iter().filter(|x| **x).count() as f64 / l.len().max(1) as f64;
     println!(
-        "clips       {} slices ({:.0} mm) every {stride} slices; label: the tumour segmentation touches the clip",
-        c.frames,
-        c.frames as f64 * step_mm
+        "labels      tumour = segment GTV-1; a token ({} slices x 1/{GRID} x 1/{GRID} of the image) is positive at {:.0} % filled,",
+        c.tubelet,
+        100.0 * POSITIVE_SHARE
+    );
+    println!("            negative when untouched; tokens in the air around the patient are left out");
+    println!(
+        "sanity      mean HU of positive tokens {:.0}, of negative tokens {:.0} (thorax clips, all patients)",
+        tumour_hu.0 / tumour_hu.1.max(1) as f64,
+        other_hu.0 / other_hu.1.max(1) as f64
     );
     println!(
-        "            train {} clips, {:.0} % with tumour; held out {} clips, {:.0} % with tumour",
-        train_labels.len(),
-        share(&train_labels),
-        test_labels.len(),
-        share(&test_labels)
+        "protocol    penalty by {FOLDS}-fold cross-validation over whole training patients, from {PENALTIES:?};"
     );
-    println!("probe       logistic regression on one mean-pooled embedding per clip; AUROC");
-    println!("  {:<28}{:>6}{:>10}{:>11}", "features", "width", "train", "held out");
-    for (index, name) in names.iter().enumerate() {
-        let rows = |set: &[(Patient, Probed)]| -> Vec<Vec<f32>> {
-            set.iter().flat_map(|p| p.1.features[index].iter().cloned()).collect()
-        };
-        let (x, x_test) = (rows(&training), rows(&held_out));
-        let (train_scores, test_scores) = logistic(&x, &train_labels, &x_test);
-        println!(
-            "  {name:<28}{:>6}{:>10.3}{:>11.3}",
-            x[0].len(),
-            auroc(&train_scores, &train_labels),
-            auroc(&test_scores, &test_labels)
-        );
+    println!("            intervals from resampling whole held-out patients; differences on the same resamples");
+
+    let [clips_train, clips_test] = clips;
+    let [tokens_train, tokens_test] = tokens;
+
+    // Height beside each embedding, for what the embedding adds to height.
+    let with_height = |table: &Table| -> Table {
+        let mut features = vec![table.features[0].clone()];
+        for rows in &table.features[1..] {
+            features.push(table.features[0].beside(rows));
+        }
+        Table {
+            meta: Meta {
+                label: table.meta.label.clone(),
+                patient: table.meta.patient.clone(),
+                group: table.meta.group.clone(),
+                clip: table.meta.clip.clone(),
+                thorax: table.meta.thorax.clone(),
+                ignore: table.meta.ignore.clone(),
+            },
+            features,
+        }
+    };
+    let beside_names: Vec<String> = clip_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| if i == 0 { n.clone() } else { format!("height + {n}") })
+        .collect();
+
+    print_scores("clips, all: does the tumour touch the clip? (mean of tokens)", &clip_names, &clips_train, &clips_test, &|_, _| true, false, 1000, seed);
+    print_scores(
+        "clips, all: height beside the embedding",
+        &beside_names,
+        &with_height(&clips_train),
+        &with_height(&clips_test),
+        &|_, _| true,
+        false,
+        1000,
+        seed,
+    );
+    print_scores(
+        "clips that overlap the lungs only (mean of tokens)",
+        &clip_names,
+        &clips_train,
+        &clips_test,
+        &|meta, i| meta.thorax[i],
+        false,
+        1000,
+        seed,
+    );
+    let fits = print_scores(
+        "tokens, in clips that overlap the lungs: does the tumour fill the token?",
+        &token_names,
+        &tokens_train,
+        &tokens_test,
+        &|meta, i| !meta.ignore[i],
+        true,
+        300,
+        seed,
+    );
+
+    // Clip scores from token scores: the best token, and the best eight.
+    println!("clips that overlap the lungs, scored from their tokens' probe scores (held out)");
+    println!("  {:<34}{:<26}{}", "features", "best token", "mean of the best 8");
+    let thorax_clips: Vec<usize> = (0..clips_test.meta.label.len()).filter(|i| clips_test.meta.thorax[*i]).collect();
+    let clip_patient: Vec<usize> = thorax_clips.iter().map(|i| clips_test.meta.patient[*i]).collect();
+    let clip_label: Vec<bool> = thorax_clips.iter().map(|i| clips_test.meta.label[*i]).collect();
+    for (name, (_, scores)) in token_names.iter().zip(&fits) {
+        let mut per_clip: Vec<Vec<f64>> = vec![Vec::new(); thorax_clips.len()];
+        for (row, score) in scores.iter().enumerate() {
+            if let Ok(at) = thorax_clips.binary_search_by_key(&tokens_test.meta.clip[row], |i| clips_test.meta.clip[*i]) {
+                per_clip[at].push(*score);
+            }
+        }
+        let mut columns = Vec::new();
+        for top in [1usize, 8] {
+            let pooled: Vec<f64> = per_clip
+                .iter_mut()
+                .map(|scores| {
+                    scores.sort_by(|a, b| b.total_cmp(a));
+                    let k = top.min(scores.len()).max(1);
+                    scores.iter().take(k).sum::<f64>() / k as f64
+                })
+                .collect();
+            let boot = bootstrap(&clip_patient, 1000, seed, &|rows| auroc_on(&pooled, &clip_label, rows));
+            let (lo, hi) = interval(&boot);
+            columns.push(format!("{:.3} [{lo:.2}, {hi:.2}]", auroc(&pooled, &clip_label)));
+        }
+        println!("  {name:<34}{:<26}{}", columns[0], columns[1]);
     }
     Ok(())
 }
@@ -500,18 +1096,48 @@ mod tests {
     }
 
     #[test]
-    fn logistic_separates_a_separable_set() {
-        let x: Vec<Vec<f32>> = (0..40).map(|i| vec![i as f32, (i % 3) as f32]).collect();
-        let y: Vec<bool> = (0..40).map(|i| i >= 20).collect();
-        let (train, test) = logistic(&x, &y, &[vec![2.0, 0.0], vec![35.0, 1.0]]);
-        assert_eq!(auroc(&train, &y), 1.0);
-        assert!(test[0] < 0.0 && test[1] > 0.0);
+    fn auroc_within_groups_ignores_the_group_offset() {
+        // Group 1 scores far above group 0 whatever the label; inside each
+        // group the positive is on top.
+        let scores = [0.1, 0.2, 10.1, 10.2];
+        let labels = [false, true, false, true];
+        let group = [0, 0, 1, 1];
+        let rows = [0, 1, 2, 3];
+        assert_eq!(auroc_within(&scores, &labels, &group, &rows), 1.0);
+        assert_eq!(auroc_on(&scores, &labels, &rows), 0.75);
+    }
+
+    #[test]
+    fn logistic_separates_and_cv_picks_a_penalty() {
+        let mut x = Rows::new(2);
+        let (mut y, mut patient) = (Vec::new(), Vec::new());
+        for i in 0..60 {
+            x.data.extend([i as f32, (i % 3) as f32]);
+            y.push(i >= 30);
+            patient.push(i % 10);
+        }
+        let all: Vec<usize> = (0..60).collect();
+        let model = fit(&x, &y, &all, 1e-3);
+        let scores: Vec<f64> = (0..60).map(|i| model.score(x.row(i))).collect();
+        assert_eq!(auroc(&scores, &y), 1.0);
+        let (_, penalty, cv) = fit_with_cv(&x, &y, &patient);
+        assert!(PENALTIES.contains(&penalty));
+        assert!(cv > 0.95, "{cv}");
+    }
+
+    #[test]
+    fn bootstrap_resamples_whole_patients() {
+        let patient = [3, 3, 3, 7, 7, 9];
+        let sizes = bootstrap(&patient, 50, 1, &|rows| rows.len() as f64);
+        // Three patients drawn each time: between 3 and 9 rows.
+        assert!(sizes.iter().all(|n| (3.0..=9.0).contains(n)));
+        assert!(sizes.iter().any(|n| *n != sizes[0]));
+        let same = bootstrap(&patient, 50, 1, &|rows| rows.len() as f64);
+        assert_eq!(sizes, same);
     }
 
     #[test]
     fn matching_by_height_is_found() {
-        // Embeddings that encode height exactly, in two patients with
-        // different numbers of clips.
         let patient = |n: usize| -> Vec<(f64, Vec<f32>)> {
             (0..n)
                 .map(|i| {
@@ -520,7 +1146,7 @@ mod tests {
                 })
                 .collect()
         };
-        let a = alignment(&[patient(21), patient(11)], &mut Rng(7));
+        let a = alignment(&[patient(21), patient(11)], 0.1, &mut Rng(7));
         assert!(a.median_error <= 0.05, "{}", a.median_error);
         assert!(a.spearman > 0.99);
         assert!(a.chance_error > a.median_error);

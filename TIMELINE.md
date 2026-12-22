@@ -150,3 +150,128 @@ the baseline to beat. What limits the reading of it:
   the training clips almost perfectly and does not transfer, which is
   overfitting of the probe as much as a statement about the features.
 - The V-JEPA 2 port is unverified (see the first entry).
+
+## 2026-12-22 · The probe redone: tuned, token-level, de-confounded, with intervals
+
+The first probe had one fixed penalty, one pooled vector per clip, no
+handle on scan height and no error bars. This entry replaces its protocol;
+its numbers above stay as they were measured.
+
+What changed:
+
+- **Penalty by cross-validation.** The L2 penalty is chosen from seven
+  values between 1e-4 and 100 by 5-fold cross-validation over whole
+  training patients (never over clips), with features standardised inside
+  each fold. Nothing is chosen on the held-out patients.
+- **Intervals.** Every held-out AUROC has a 95 % interval from resampling
+  whole held-out patients (1,000 resamples for clips, 300 for tokens);
+  differences between feature sets use the same resamples.
+- **Token-level labels.** The GTV-1 masks are mapped onto the token grid:
+  a token (2 slices by one eighth of the image each way) is positive when
+  the tumour fills at least 5 % of it, negative when untouched, and left
+  out of the scoring in between. Tokens in the air around the patient
+  (mean below -950 HU) are left out. Training uses at most 150 tokens per
+  patient and class; the held-out side uses all of them. V-JEPA 2 tokens
+  are averaged 2 x 2 in plane onto the same grid.
+- **Height.** Three handles: height beside the embedding as extra
+  features; clips restricted to those that overlap the lungs; and, for
+  tokens, an AUROC that counts only pairs from the same slab (same
+  patient, clip and depth layer), which removes height altogether.
+- **Lungs.** Found per scan from the area of voxels between -950 and
+  -500 HU. Every slice in this collection carries about 200 cm2 of such
+  voxels from table and padding, so the scan's smallest value is taken as
+  background and the lungs must add 40 % of their largest addition to it.
+  My first version used a fixed 30 cm2 threshold and called every slice
+  lung; that was caught because "lungs only" changed nothing.
+
+Same encoder (`nsclc-3000`), same 80 / 16 patients. AUROC on the held-out
+patients, interval in brackets; "cv" is the cross-validated AUROC inside
+the training patients.
+
+**Clips: does the tumour touch the clip?** (233 held-out clips, 24 %
+positive; one mean-pooled vector per clip)
+
+| Features | Width | Penalty | cv | Train | Held out |
+|---|---|---|---|---|---|
+| Height and its square | 2 | 1e-4 | 0.76 | 0.76 | 0.77 [0.68, 0.86] |
+| MiniJepa3D, random init | 192 | 0.01 | 0.63 | 0.83 | 0.68 [0.58, 0.78] |
+| MiniJepa3D, trained | 192 | 0.1 | 0.71 | 0.76 | 0.67 [0.54, 0.79] |
+| V-JEPA 2 ViT-L, frozen | 1,024 | 0.1 | 0.82 | 0.94 | 0.72 [0.59, 0.83] |
+
+Differences: trained minus height -0.10 [-0.18, -0.03]; V-JEPA 2 minus
+height -0.05 [-0.13, +0.03]; trained minus random init -0.01
+[-0.18, +0.16]. Putting height beside the embedding does not help: 0.72
+(random init), 0.69 (trained), 0.72 (V-JEPA 2), all below height alone.
+
+**Clips that overlap the lungs only** (161 held-out clips, 34 % positive)
+
+| Features | cv | Train | Held out |
+|---|---|---|---|
+| Height and its square | 0.69 | 0.69 | 0.67 [0.53, 0.81] |
+| MiniJepa3D, random init | 0.54 | 0.83 | 0.57 [0.43, 0.71] |
+| MiniJepa3D, trained | 0.61 | 0.66 | 0.57 [0.40, 0.72] |
+| V-JEPA 2 ViT-L, frozen | 0.77 | 0.94 | 0.62 [0.47, 0.76] |
+
+**Tokens: does the tumour fill the token?** (42,642 held-out tokens, 1 %
+positive; training 14,707 sampled tokens, 18 % positive)
+
+| Features | Width | cv | Held out | Same slab only |
+|---|---|---|---|---|
+| Position (height, row, column, squares) | 6 | 0.85 | 0.84 [0.72, 0.91] | 0.86 [0.82, 0.94] |
+| Position, mean and spread of HU | 8 | 0.85 | 0.87 [0.73, 0.94] | 0.88 [0.77, 0.92] |
+| MiniJepa3D, random init | 192 | 0.85 | 0.87 [0.82, 0.90] | 0.90 [0.81, 0.93] |
+| MiniJepa3D, trained | 192 | 0.85 | 0.89 [0.83, 0.92] | 0.92 [0.82, 0.95] |
+| V-JEPA 2 ViT-L, frozen | 1,024 | 0.95 | 0.90 [0.81, 0.97] | 0.90 [0.82, 0.99] |
+
+Differences to position: V-JEPA 2 +0.06 [+0.01, +0.12]; trained +0.05
+[-0.05, +0.15]; random init +0.03 [-0.04, +0.14]. Trained minus random
+init +0.01 [-0.02, +0.04].
+
+**Clips scored from their tokens' probe scores** (clips that overlap the
+lungs, held out): taking the best token, or the mean of the best eight,
+is worse than mean pooling for MiniJepa3D (0.43 and 0.49 trained, 0.51
+and 0.54 random init) and about the same for V-JEPA 2 (0.67 and 0.67).
+
+**Alignment, anchored to the lungs** (`align`, 6,900 matches): error in mm
+below the top of the lungs instead of relative height.
+
+| | Median error | Within 30 mm | Rank correlation |
+|---|---|---|---|
+| A random match | 108 mm | | |
+| Random init | 81 mm | 23.2 % | +0.23 |
+| Trained | 72 mm | 25.7 % | +0.30 |
+
+What this says:
+
+- Tuning the penalty did what it should: V-JEPA 2 no longer fits the
+  training clips perfectly (0.94, was 0.99) and its held-out score rose
+  from 0.68 to 0.72. It did not change the picture: on clips, nothing
+  beats height.
+- On tokens the embeddings carry something beyond position, most clearly
+  V-JEPA 2, whose interval for the difference excludes zero. For
+  MiniJepa3D the gain over position, and the gain of training over random
+  initialisation, are inside the intervals. The same-slab numbers point
+  the same way and are no sharper.
+- The trained MiniJepa3D is still not distinguishable from its random
+  initialisation on any tumour measure. On alignment it is a little
+  better by either ruler, and the lung anchor did not sharpen that either.
+- 16 held-out patients give intervals about 0.2 wide for clips. The
+  comparisons that matter are smaller than that. More held-out patients,
+  or cross-validation over all 96, would be needed to separate them.
+
+What limits the labels themselves: in NSCLC-Radiomics, GTV-1 is the
+primary tumour only. Involved lymph nodes are not part of it, so a clip
+full of mediastinal nodal disease counts as negative, and small primaries
+fill few tokens. A perfect encoder would not reach 1.0 on this task.
+
+Not done from the list this entry answers:
+
+- The V-JEPA 2 port is still not checked number for number. The reference
+  is the Python `transformers` implementation, and this project keeps
+  Python out; that check needs a decision on how to get reference values.
+- No attentive or multiple-instance pooling probe; only best-token and
+  best-eight pooling of linear token scores.
+- No cross-validation over all 96 patients; the 80 / 16 split is kept so
+  the numbers stay comparable with the entries above.
+- The lung anchor is a threshold on air-like area, not a segmentation,
+  and has not been checked against one.

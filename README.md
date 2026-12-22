@@ -54,8 +54,10 @@ statistics and window in the file's metadata.
 
 `dicom-jepa align` and `dicom-jepa probe` evaluate a saved encoder on a
 corpus without retraining: nearest-neighbour matching between held-out
-patients, and a linear probe for tumour presence from DICOM Segmentation
-objects in the patient folders. Results are in [TIMELINE.md](TIMELINE.md).
+patients, and linear probes for the tumour, on clips and on single
+tokens, from DICOM Segmentation objects in the patient folders. The probe
+penalty is chosen by cross-validation over whole training patients and
+every held-out score comes with an interval from resampling patients. Results are in [TIMELINE.md](TIMELINE.md).
 
 ## Run it
 
@@ -87,12 +89,19 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   peak, on an Apple M2 Max.
 - MiniJepa3D, 3.1 M parameters, 3,000 steps on 80 NSCLC-Radiomics patients:
   about 14 minutes; the loss falls from 0.92 to 0.19 without collapse.
-- Evaluated on 16 held-out patients, that encoder is only slightly better
-  than its random initialisation at matching anatomy between patients, and
-  no better at a linear probe for tumour presence. No embedding, V-JEPA 2
-  included, beats a baseline that only knows the clip's height in the scan
-  (AUROC 0.77 against 0.67 to 0.68). The probe itself is the next thing to
-  fix; the timeline says why.
+- Evaluated on 16 held-out patients, that encoder is a little better than
+  its random initialisation at matching anatomy between patients (median
+  error 72 mm against 81 mm, measured from the top of the lungs) and not
+  distinguishable from it on any tumour probe.
+- Linear probes for the tumour segmentation, with the penalty chosen by
+  patient-grouped cross-validation and intervals from resampling
+  patients: on 48 mm clips nothing beats knowing the clip's height in the
+  scan (AUROC 0.77; MiniJepa3D 0.67, frozen V-JEPA 2 0.72). On single
+  tokens the embeddings add a little to position (0.84): 0.89 for
+  MiniJepa3D, 0.90 for V-JEPA 2, and only the latter's gain is outside
+  its interval.
+- With 16 held-out patients the intervals are about 0.2 wide. Most of the
+  differences that matter are smaller than that.
 
 ## What is not verified
 
@@ -105,6 +114,11 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   of view is resized to 256 x 256 (the reference resizes to 292 and
   centre-crops), and one grey channel is copied to three.
 - Multi-frame (enhanced) DICOM instances are skipped.
+- The tumour labels are segment GTV-1 of NSCLC-Radiomics: the primary
+  tumour only. Involved lymph nodes are not in it, so nodal disease counts
+  as negative and no encoder can reach a perfect score on the probe.
+- The lungs are found by a threshold on air-like area per slice, not by a
+  segmentation.
 
 ## Data and weights
 

@@ -102,7 +102,16 @@ pub(crate) struct Patient {
     pub multi_frame: Vec<String>,
     /// The stack windowed at a second in-plane size, when asked for.
     pub large: Option<Vec<f32>>,
+    /// Area of lung-like voxels (-950 to -500 HU) per slice, in mm2.
+    pub lung_area: Vec<f32>,
+    /// Mean and mean square of HU per block of a `GRID x GRID` grid, per
+    /// slice: `depth * GRID * GRID * 2` values. Empty if the grid does not
+    /// divide the image.
+    pub coarse: Vec<f32>,
 }
+
+/// Blocks per image side of [`Patient::coarse`].
+pub(crate) const GRID: usize = 8;
 
 /// The subfolders of a corpus folder, in name order.
 pub(crate) fn patient_folders(root: &str) -> Result<Vec<std::path::PathBuf>, String> {
@@ -128,7 +137,28 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
         return Err("slices without a position".into());
     }
     let volume = Volume::load(&study, stack)?;
+    let pixel_area = g.spacing.map(|(row, col)| row * col).ok_or("no pixel spacing")?;
+    let mut lung_area = Vec::with_capacity(volume.depth);
+    let mut coarse = Vec::new();
+    let blocks = volume.rows % GRID == 0 && volume.cols % GRID == 0;
+    let (bh, bw) = (volume.rows / GRID, volume.cols / GRID);
+    for z in 0..volume.depth {
+        let slice = volume.slice(z);
+        lung_area.push(slice.iter().filter(|v| **v > -950.0 && **v < -500.0).count() as f32 * pixel_area);
+        if blocks {
+            let mut sums = [[0f64; 2]; GRID * GRID];
+            for (i, v) in slice.iter().enumerate() {
+                let block = &mut sums[(i / volume.cols) / bh * GRID + (i % volume.cols) / bw];
+                block[0] += *v as f64;
+                block[1] += (*v as f64) * (*v as f64);
+            }
+            let n = (bh * bw) as f64;
+            coarse.extend(sums.iter().flat_map(|s| [(s[0] / n) as f32, (s[1] / n) as f32]));
+        }
+    }
     Ok(Patient {
+        lung_area,
+        coarse,
         prepared: Prepared {
             label: name,
             depth: volume.depth,
