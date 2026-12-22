@@ -27,22 +27,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-struct Mini {
+pub(crate) struct Mini {
     encoder: Encoder,
-    c: MiniConfig,
+    pub(crate) c: MiniConfig,
     stats: Vec<(f32, f32)>,
     pos: Tensor<3>,
     device: Device,
 }
 
 impl Mini {
-    fn new(encoder: Encoder, c: MiniConfig, stats: Vec<(f32, f32)>, device: &Device) -> Mini {
+    pub(crate) fn new(encoder: Encoder, c: MiniConfig, stats: Vec<(f32, f32)>, device: &Device) -> Mini {
         Mini { encoder, c, stats, pos: positions(&c, c.width, device), device: device.clone() }
     }
 
     /// Every token of every clip of `data` (`depth * image^2` values):
     /// `clips * tokens * width` values.
-    fn tokens(&self, data: &[f32], cuts: &[Range<usize>]) -> Result<Vec<f32>, String> {
+    pub(crate) fn tokens(&self, data: &[f32], cuts: &[Range<usize>]) -> Result<Vec<f32>, String> {
         let c = &self.c;
         let frame = c.frame_len();
         let mut out = Vec::with_capacity(cuts.len() * c.tokens() * c.width);
@@ -71,7 +71,7 @@ impl Mini {
 }
 
 /// The mean of each run of `count` rows of `width` values.
-fn pooled(tokens: &[f32], count: usize, width: usize) -> Vec<Vec<f32>> {
+pub(crate) fn pooled(tokens: &[f32], count: usize, width: usize) -> Vec<Vec<f32>> {
     tokens
         .chunks_exact(count * width)
         .map(|clip| {
@@ -719,6 +719,8 @@ struct Meta {
     thorax: Vec<bool>,
     /// Tokens the segmentation only grazes: scored, not judged.
     ignore: Vec<bool>,
+    /// Tokens only: first slice, row and column of the token in its scan.
+    place: Vec<[usize; 3]>,
 }
 
 /// One table of rows with every feature set over them.
@@ -1018,6 +1020,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 table.meta.clip.push(clip_id);
                 table.meta.thorax.push(true);
                 table.meta.ignore.push(ignore);
+                table.meta.place.push([cut.start + d * c.tubelet, row, col]);
                 table.features[0].data.extend([th, th * th, r, r * r, w, w * w]);
                 table.features[1].data.extend([th, th * th, r, r * r, w, w * w, mean / 1000.0, spread / 1000.0]);
                 let at = index * count + token;
@@ -1080,6 +1083,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 clip: table.meta.clip.clone(),
                 thorax: table.meta.thorax.clone(),
                 ignore: table.meta.ignore.clone(),
+                place: table.meta.place.clone(),
             },
             features,
         }
@@ -1121,6 +1125,30 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         300,
         seed,
     );
+
+    // For pictures: the probe score of every held-out token of the patients
+    // named with `--patients`, one line per token and clip.
+    if let (Some(out), false) = (&options.out, options.patients.is_empty()) {
+        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+        let path = format!("{out}/token-scores.tsv");
+        let mut text = format!("patient\tslice\trow\tcol\ttumour\tgrazed\t{}\n", token_names.join("\t"));
+        let mut lines = 0;
+        for row in 0..tokens_test.meta.label.len() {
+            let patient = &names[tokens_test.meta.patient[row]];
+            if !options.patients.contains(patient) {
+                continue;
+            }
+            let [slice, r, c] = tokens_test.meta.place[row];
+            text.push_str(&format!("{patient}\t{slice}\t{r}\t{c}\t{}\t{}", tokens_test.meta.label[row] as u8, tokens_test.meta.ignore[row] as u8));
+            for (_, scores) in &fits {
+                text.push_str(&format!("\t{:.4}", scores[row]));
+            }
+            text.push('\n');
+            lines += 1;
+        }
+        std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
+        println!("scores      {lines} held-out tokens of {} written to {path}", options.patients.join(", "));
+    }
 
     // Clip scores from token scores: the best token, and the best eight.
     println!("clips that overlap the lungs, scored from their tokens' probe scores (held out)");

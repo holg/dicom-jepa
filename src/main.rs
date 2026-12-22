@@ -17,6 +17,7 @@
 mod adapt;
 mod eval;
 mod fetch;
+mod frames;
 mod mini;
 mod model;
 mod sadl;
@@ -52,6 +53,11 @@ const USAGE: &str = "usage:
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
+                    [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
+  dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
+                    [--scores dir/token-scores.tsv]
+                    diagnostic pictures: the scan, the windows, the hidden block, what each encoder tells apart,
+                    and which slab of B and C each encoder matches to a slab of A
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
@@ -92,6 +98,11 @@ struct Options {
     mini: Option<String>,
     /// V-JEPA 2 weights, to include that encoder in `probe`.
     vjepa: Option<String>,
+    /// `frames`: where the pictures go, and which patient folders to show.
+    out: Option<String>,
+    patients: Vec<String>,
+    /// `frames`: token scores written by `probe --out`.
+    scores: Option<String>,
     /// Adapters for V-JEPA 2 written by `adapt`.
     vjepa_lora: Option<String>,
     /// `adapt`: how many of the encoder's last blocks get an adapter, and its rank.
@@ -140,6 +151,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         save: None,
         mini: None,
         vjepa: None,
+        out: None,
+        scores: None,
+        patients: Vec::new(),
         vjepa_lora: None,
         lora_blocks: 8,
         lora_rank: 8,
@@ -189,6 +203,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--save" => out.save = Some(value.clone()),
             "--mini" => out.mini = Some(value.clone()),
             "--vjepa" => out.vjepa = Some(value.clone()),
+            "--out" => out.out = Some(value.clone()),
+            "--scores" => out.scores = Some(value.clone()),
+            "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--sadl-weight" => out.sadl_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--sadl-weight needs a number, 0 or more")?,
             "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
@@ -496,6 +513,7 @@ fn main() {
         Some("embed") => parse(&args[1..]).and_then(embed_command),
         Some("train") => parse(&args[1..]).and_then(train::train_command),
         Some("adapt") => parse(&args[1..]).and_then(adapt::adapt_command),
+        Some("frames") => parse(&args[1..]).and_then(frames::frames_command),
         Some("align") => parse(&args[1..]).and_then(eval::align_command),
         Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
         Some("fetch") => fetch::fetch_command(&args[1..]),
