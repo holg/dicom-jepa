@@ -63,6 +63,22 @@ impl Volume {
     }
 }
 
+impl Volume {
+    /// The slices of `range` resampled to `size * size` and windowed once
+    /// per window: for each slice, one `size * size` plane per window, in
+    /// the order of `windows`.
+    pub fn tubelet_windows(&self, range: Range<usize>, windows: &[Window], size: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(range.len() * windows.len() * size * size);
+        for z in range {
+            let resized = resize_bilinear(self.slice(z), self.cols, self.rows, size, size);
+            for window in windows {
+                out.extend(resized.iter().map(|v| window.normalize(*v)));
+            }
+        }
+        out
+    }
+}
+
 /// A window in modality units: `center - width / 2 ..= center + width / 2`
 /// maps linearly to `0..=1`, everything outside is clamped.
 #[derive(Debug, Clone, Copy, PartialEq)]

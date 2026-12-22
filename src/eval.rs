@@ -44,7 +44,7 @@ impl Mini {
     /// `clips * tokens * width` values.
     fn tokens(&self, data: &[f32], cuts: &[Range<usize>]) -> Result<Vec<f32>, String> {
         let c = &self.c;
-        let frame = c.image * c.image;
+        let frame = c.frame_len();
         let mut out = Vec::with_capacity(cuts.len() * c.tokens() * c.width);
         for batch in cuts.chunks(16) {
             let mut patches = Vec::with_capacity(batch.len() * c.tokens() * c.patch_len());
@@ -93,19 +93,19 @@ fn encoders(options: &Options, device: &Device) -> Result<(Mini, Mini, crate::mi
     device.seed(options.seed);
     let random = Encoder::new(&saved.config, device).no_grad();
     println!(
-        "encoder     {path}: {} blocks of {}, {} x {} x {} tubelets, window {}/{} HU",
+        "encoder     {path}: {} blocks of {}, {} x {} x {} tubelets, {} channel(s): {}",
         saved.config.depth,
         saved.config.width,
         saved.config.frames,
         saved.config.image,
         saved.config.image,
-        saved.window.center,
-        saved.window.width
+        saved.windows.len(),
+        saved.windows.iter().map(|w| format!("window {}/{} HU", w.center, w.width)).collect::<Vec<_>>().join(", ")
     );
     Ok((
         Mini::new(random, saved.config, saved.stats, device),
         Mini::new(encoder, saved.config, saved.stats, device),
-        saved,
+        saved.clone(),
     ))
 }
 
@@ -294,7 +294,7 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     }
     let (device, _) = device();
     let (random, trained, saved) = encoders(&options, &device)?;
-    options.window = saved.window;
+    options.windows = saved.windows.clone();
     let c = saved.config;
     let (patients, step_mm) = corpus_patients(&options, &c)?;
     let (_, held_out) = split(patients, hold_out, |p| p.prepared.label.as_str())?;
@@ -765,7 +765,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let hold_out = options.hold_out.ok_or("probe needs --hold-out K, the patients the encoder did not train on")?;
     let (device, backend) = device();
     let (random, trained, saved) = encoders(&options, &device)?;
-    options.window = saved.window;
+    options.windows = saved.windows.clone();
     let c = saved.config;
     let (gd, gh, gw) = c.grid();
     if (gh, gw) != (GRID, GRID) {

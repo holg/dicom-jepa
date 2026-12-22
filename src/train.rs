@@ -34,7 +34,7 @@ fn prepare(study: &crate::study::Study, stack: &Stack, options: &Options, c: &Mi
     Ok(Prepared {
         label: stack.label(),
         depth: volume.depth,
-        data: volume.tubelet(0..volume.depth, options.window, c.image),
+        data: volume.tubelet_windows(0..volume.depth, &options.windows(), c.image),
     })
 }
 
@@ -50,7 +50,7 @@ fn scalar(t: Tensor<1>) -> Result<f32, String> {
 /// Embed the held-out stack with `encoder`, one embedding per token layer
 /// along the scan axis.
 fn evaluate(encoder: &Encoder, stack: &Prepared, c: &MiniConfig, stats: (f32, f32), pos: &Tensor<3>, device: &Device) -> Result<Report, String> {
-    let frame = c.image * c.image;
+    let frame = c.frame_len();
     let cuts = tubelets(stack.depth, c.frames, c.frames);
     let mut patches = Vec::new();
     for cut in &cuts {
@@ -162,7 +162,7 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
         prepared: Prepared {
             label: name,
             depth: volume.depth,
-            data: volume.tubelet(0..volume.depth, options.window, c.image),
+            data: volume.tubelet_windows(0..volume.depth, &options.windows(), c.image),
         },
         step,
         grid: (g.rows, g.cols),
@@ -300,7 +300,8 @@ fn single(options: &Options, c: &MiniConfig) -> Result<Data, String> {
 }
 
 pub fn train_command(options: Options) -> Result<(), String> {
-    let c = MiniConfig::DEFAULT;
+    let windows = options.windows();
+    let c = MiniConfig { channels: windows.len(), ..MiniConfig::DEFAULT };
     let (training, held_out, step_mm) = match options.hold_out {
         Some(k) => corpus(&options, &c, k)?,
         None => single(&options, &c)?,
@@ -347,6 +348,11 @@ pub fn train_command(options: Options) -> Result<(), String> {
         model.num_params()
     );
     println!(
+        "input       {} channel(s): {}",
+        windows.len(),
+        windows.iter().map(|w| format!("window {}/{} HU", w.center, w.width)).collect::<Vec<_>>().join(", ")
+    );
+    println!(
         "mask        a {} x {} x {} block of the {gd} x {gh} x {gw} token grid, {:.0}% hidden",
         c.mask.0,
         c.mask.1,
@@ -360,7 +366,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
     let before = evaluate_all(&target)?;
 
     let mut optimizer = AdamWConfig::new().with_weight_decay(0.05).init();
-    let frame = c.image * c.image;
+    let frame = c.frame_len();
     let warmup = (options.steps / 10).max(1);
     let started = Instant::now();
     let (mut first_loss, mut last_loss) = (None, 0f32);
@@ -524,7 +530,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
         after[0].write_png(path)?;
     }
     if let Some(path) = &options.save {
-        let saved = crate::mini::Saved { config: c, stats, window: options.window };
+        let saved = crate::mini::Saved { config: c, stats, windows: windows.clone() };
         let notes = [
             ("steps", options.steps.to_string()),
             ("batch", options.batch.to_string()),

@@ -26,6 +26,8 @@ use burn::tensor::{Device, Distribution, Int, Tensor, TensorData};
 /// Sizes. Token grids are `frames / tubelet` deep and `image / patch` wide.
 #[derive(Debug, Clone, Copy)]
 pub struct MiniConfig {
+    /// Input planes per slice: one per HU window.
+    pub channels: usize,
     pub frames: usize,
     pub image: usize,
     pub tubelet: usize,
@@ -42,6 +44,7 @@ pub struct MiniConfig {
 impl MiniConfig {
     /// ViT-Tiny proportions on 16 x 128 x 128 tubelets: 512 tokens.
     pub const DEFAULT: MiniConfig = MiniConfig {
+        channels: 1,
         frames: 16,
         image: 128,
         tubelet: 2,
@@ -65,7 +68,12 @@ impl MiniConfig {
     }
 
     pub fn patch_len(&self) -> usize {
-        self.tubelet * self.patch * self.patch
+        self.channels * self.tubelet * self.patch * self.patch
+    }
+
+    /// Values per slice of prepared input: one plane per channel.
+    pub fn frame_len(&self) -> usize {
+        self.channels * self.image * self.image
     }
 }
 
@@ -235,19 +243,22 @@ pub fn block_mask(c: &MiniConfig, corner: (usize, usize, usize)) -> (Vec<i64>, V
     (visible, hidden)
 }
 
-/// Cut one tubelet (`frames * image * image` values, frame by frame) into
-/// flattened patches, token order deep, high, wide; appended to `out`.
+/// Cut one tubelet (`frames * channels * image * image` values, frame by
+/// frame, each frame one plane per channel) into flattened patches, token
+/// order deep, high, wide; appended to `out`.
 pub fn patchify(clip: &[f32], c: &MiniConfig, mean: f32, std: f32, out: &mut Vec<f32>) {
     let (gd, gh, gw) = c.grid();
     let (p, s) = (c.patch, c.image);
     for d in 0..gd {
         for h in 0..gh {
             for w in 0..gw {
-                for kt in 0..c.tubelet {
-                    let frame = &clip[(d * c.tubelet + kt) * s * s..];
-                    for ky in 0..p {
-                        let row = (h * p + ky) * s + w * p;
-                        out.extend(frame[row..row + p].iter().map(|v| (v - mean) / std));
+                for channel in 0..c.channels {
+                    for kt in 0..c.tubelet {
+                        let frame = &clip[((d * c.tubelet + kt) * c.channels + channel) * s * s..];
+                        for ky in 0..p {
+                            let row = (h * p + ky) * s + w * p;
+                            out.extend(frame[row..row + p].iter().map(|v| (v - mean) / std));
+                        }
                     }
                 }
             }
@@ -359,11 +370,12 @@ impl ModuleMapper for Fill {
 
 /// What a saved encoder needs to be used again: its sizes, the input
 /// statistics and the window it was trained with.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Saved {
     pub config: MiniConfig,
     pub stats: (f32, f32),
-    pub window: crate::volume::Window,
+    /// One window per input channel.
+    pub windows: Vec<crate::volume::Window>,
 }
 
 const FORMAT: &str = "dicom-jepa MiniJepa3D encoder 1";
@@ -394,8 +406,11 @@ pub fn save_encoder(encoder: &Encoder, saved: &Saved, notes: &[(&str, String)], 
         ("heads", c.heads.to_string()),
         ("input_mean", saved.stats.0.to_string()),
         ("input_std", saved.stats.1.to_string()),
-        ("window_center", saved.window.center.to_string()),
-        ("window_width", saved.window.width.to_string()),
+        ("channels", c.channels.to_string()),
+        (
+            "windows",
+            saved.windows.iter().map(|w| format!("{}/{}", w.center, w.width)).collect::<Vec<_>>().join(" "),
+        ),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -415,8 +430,24 @@ pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), Str
     let field = |key: &str| ck.metadata.get(key).ok_or_else(|| format!("{path}: no {key} in the metadata"));
     let size = |key: &str| field(key)?.parse::<usize>().map_err(|_| format!("{path}: bad {key}"));
     let real = |key: &str| field(key)?.parse::<f32>().map_err(|_| format!("{path}: bad {key}"));
+    // Files written before there were channels have one window.
+    let windows: Vec<crate::volume::Window> = match ck.metadata.get("windows") {
+        Some(text) => text
+            .split_whitespace()
+            .map(|w| {
+                let (center, width) = w.split_once('/')?;
+                Some(crate::volume::Window { center: center.parse().ok()?, width: width.parse().ok()? })
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("{path}: bad windows"))?,
+        None => vec![crate::volume::Window { center: real("window_center")?, width: real("window_width")? }],
+    };
+    if windows.is_empty() || windows.len() > 8 {
+        return Err(format!("{path}: {} windows", windows.len()));
+    }
     let saved = Saved {
         config: MiniConfig {
+            channels: windows.len(),
             frames: size("frames")?,
             image: size("image")?,
             tubelet: size("tubelet")?,
@@ -427,7 +458,7 @@ pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), Str
             ..MiniConfig::DEFAULT
         },
         stats: (real("input_mean")?, real("input_std")?),
-        window: crate::volume::Window { center: real("window_center")?, width: real("window_width")? },
+        windows,
     };
     let c = &saved.config;
     if c.tubelet == 0 || c.patch == 0 || c.heads == 0 || c.frames % c.tubelet != 0 || c.image % c.patch != 0 || c.width % c.heads != 0 || c.depth > 64 {
@@ -458,6 +489,50 @@ impl Rng {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn patches_hold_every_channel_and_a_saved_encoder_reads_back() {
+        // Two frames of two 2 x 2 planes: channel 0 counts up from 0,
+        // channel 1 from 100. One token, tubelet 2, patch 2.
+        let c = MiniConfig { channels: 2, frames: 2, image: 2, tubelet: 2, patch: 2, width: 6, depth: 1, heads: 3, ..MiniConfig::DEFAULT };
+        let clip: Vec<f32> = (0..2)
+            .flat_map(|frame| (0..2).flat_map(move |channel| (0..4).map(move |i| (channel * 100 + frame * 10 + i) as f32)))
+            .collect();
+        let mut out = Vec::new();
+        patchify(&clip, &c, 0.0, 1.0, &mut out);
+        // Channel 0 of both frames, then channel 1 of both frames.
+        assert_eq!(
+            out,
+            [0.0, 1.0, 2.0, 3.0, 10.0, 11.0, 12.0, 13.0, 100.0, 101.0, 102.0, 103.0, 110.0, 111.0, 112.0, 113.0]
+        );
+        assert_eq!(out.len(), c.tokens() * c.patch_len());
+
+        let (device, _) = crate::device();
+        let encoder = Encoder::new(&c, &device);
+        let saved = Saved {
+            config: c,
+            stats: (0.25, 0.5),
+            windows: vec![crate::volume::Window::SOFT_TISSUE, crate::volume::Window::LUNG],
+        };
+        let dir = std::env::temp_dir().join(format!("dicom-jepa-mini-{}", std::process::id()));
+        let path = dir.join("e.safetensors").to_string_lossy().to_string();
+        save_encoder(&encoder, &saved, &[], &path).unwrap();
+        let (loaded, back) = load_encoder(&path, &device).unwrap();
+        assert_eq!(back.config.channels, 2);
+        assert_eq!(back.windows, saved.windows);
+        assert_eq!(back.stats, saved.stats);
+        let input = Tensor::<3>::from_data(TensorData::new(out, [1, 1, 16]), &device);
+        let pos = positions(&c, c.width, &device);
+        let a: Vec<f32> = encoder.forward(input.clone(), pos.clone(), None, c.heads).into_data().try_to_vec().unwrap();
+        let b: Vec<f32> = loaded.forward(input, pos, None, c.heads).into_data().try_to_vec().unwrap();
+        assert_eq!(a, b);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

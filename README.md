@@ -129,6 +129,15 @@ every deviation from the reference code are in `src/sadl.rs`.
 `train --var-weight V` is the simpler repair to compare it with: the
 variance term of VICReg on the same tokens, without the covariance term.
 
+### Several HU windows as input channels
+
+`train --windows soft+lung+bone` gives MiniJepa3D one input channel per
+window instead of the single `--window`. Up to eight of `soft`, `lung`,
+`bone` or `center,width`, joined by `+`. The windows are stored in the
+saved encoder, and `align` and `probe` read them from there. All channels
+share one input mean and standard deviation. Not yet measured: see the
+timeline for results once the runs exist.
+
 ```sh
 cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3000 \
     --sadl-weight 0.01 --save tmp/runs/enc-sadl.safetensors
