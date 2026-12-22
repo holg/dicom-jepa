@@ -273,7 +273,7 @@ impl Study {
 }
 
 /// Slice normal: row direction x column direction.
-fn normal(o: &[f64; 6]) -> [f64; 3] {
+pub fn normal(o: &[f64; 6]) -> [f64; 3] {
     [
         o[1] * o[5] - o[2] * o[4],
         o[2] * o[3] - o[0] * o[5],

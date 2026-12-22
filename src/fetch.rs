@@ -327,7 +327,7 @@ pub fn fetch_command(args: &[String]) -> Result<(), String> {
             o.index.display()
         ));
     }
-    if !safe(&o.collection) {
+    if !safe(&o.collection) || !safe(&o.modality) {
         return Err(format!("{}: not a collection id", o.collection));
     }
     let all = read_index(&o.index, &o.collection, &o.modality)?;
@@ -372,7 +372,7 @@ pub fn fetch_command(args: &[String]) -> Result<(), String> {
             e.patient, e.series, e.instances, e.size_mb, e.licence, e.doi, e.description
         ));
     }
-    fs::write(root.join("series.tsv"), manifest).map_err(|e| e.to_string())?;
+    fs::write(root.join(format!("series-{}.tsv", o.modality.to_ascii_lowercase())), manifest).map_err(|e| e.to_string())?;
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(300)))

@@ -49,6 +49,13 @@ With `--hold-out K` the folder is a corpus: each subfolder is one patient,
 the largest regular stack of each is used, and the last `K` patients in
 name order are held out, so the check runs on patients the model never
 saw. Patients without a regular stack are skipped and named.
+`--save encoder.safetensors` writes the target encoder with its sizes, input
+statistics and window in the file's metadata.
+
+`dicom-jepa align` and `dicom-jepa probe` evaluate a saved encoder on a
+corpus without retraining: nearest-neighbour matching between held-out
+patients, and a linear probe for tumour presence from DICOM Segmentation
+objects in the patient folders. See "Measured".
 
 ## Run it
 
@@ -57,7 +64,10 @@ scripts/fetch-weights.sh          # 1.3 GB into tmp/weights/, not committed
 cargo run --release -- volume path/to/study
 cargo run --release -- embed  path/to/study --map tmp/zsim.png
 cargo run --release -- train  path/to/study --steps 300
-cargo run --release -- train  samples/idc/nsclc_radiomics --hold-out 16 --steps 3000
+cargo run --release -- train  samples/idc/nsclc_radiomics --hold-out 16 --steps 3000 --save tmp/runs/enc.safetensors
+cargo run --release -- align  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors
+cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors \
+    --vjepa tmp/weights/vjepa2-vitl-fpc64-256.safetensors
 cargo run --release -- fetch  nsclc_radiomics --count 100   # see "Public data"
 /usr/bin/time -l target/release/dicom-jepa embed path/to/study   # peak memory on macOS
 ```
@@ -134,6 +144,54 @@ strongly than at initialisation, on patients it never saw. These are
 within-patient similarities: they do not show that the same anatomy in two
 patients lands close together, nor that the features help any task.
 
+### Two checks of that encoder
+
+Both use the encoder saved by `train --save` and the same 16 held-out
+patients, one embedding per 16-slice clip (the mean of its tokens), and
+compare against the same architecture at random initialisation.
+
+**Cross-patient alignment, no labels** (`align`). Each clip of one held-out
+patient is matched to its nearest clip by cosine in every other held-out
+patient (6,900 matches); the error is the difference in relative height in
+the scan.
+
+| | median error | matches within 10 % | rank correlation |
+|---|---|---|---|
+| A random match | 26.3 % | | |
+| Random init | 20.0 % | 28.8 % | +0.23 |
+| Trained | 17.9 % | 31.2 % | +0.30 |
+
+Training helps a little; it is not a dramatic result. Relative height is
+also a blunt ruler here: scans in this collection cover between 25 and
+90 cm of body, so the same anatomy sits at different relative heights in
+different patients and a perfect matcher would still show an error.
+
+**Linear probe** (`probe`). A clip is positive when the radiation
+oncologist's tumour segmentation (segment GTV-1 of the collection's SEG
+objects) touches it. Logistic regression on the 80 training patients
+(1,069 clips, 33 % positive), AUROC on the 16 held-out ones (233 clips,
+24 % positive).
+
+| Features | Width | AUROC train | AUROC held out |
+|---|---|---|---|
+| Relative height of the clip, and its square | 2 | 0.76 | 0.77 |
+| MiniJepa3D, random init | 192 | 0.84 | 0.67 |
+| MiniJepa3D, trained | 192 | 0.80 | 0.68 |
+| V-JEPA 2 ViT-L, frozen | 1,024 | 0.99 | 0.68 |
+
+No embedding beats knowing where in the scan the clip is, and the trained
+MiniJepa3D is not distinguishable from its random initialisation. That is
+the baseline to beat. What limits the reading of it:
+
+- 16 held-out patients is a small test set; differences of a few
+  hundredths are noise.
+- Mean pooling over a 48 mm slab of the whole field of view may wash out a
+  tumour that fills a few tokens.
+- The probe's regularisation is one fixed value, not tuned; V-JEPA 2 fits
+  the training clips almost perfectly and does not transfer, which is
+  overfitting of the probe as much as a statement about the features.
+- The V-JEPA 2 port is unverified (see below).
+
 ## What is not verified
 
 - The encoder is a port of the `transformers` implementation, checked by
@@ -156,7 +214,7 @@ FAIR. Bring your own DICOM; do not commit patient data, anonymised or not.
 
 `fetch` downloads series of one collection of the NCI Imaging Data Commons
 (IDC), one per patient, patients in order, into `samples/idc/<collection>/<patient>/<series>/`
-(ignored by git), with a `series.tsv` beside them. It reads the IDC index,
+(ignored by git), with a `series-<modality>.tsv` beside them. It reads the IDC index,
 which it does not download itself:
 
 ```sh
@@ -164,6 +222,7 @@ curl -fL --create-dirs -o tmp/idc/idc_index.parquet \
   https://github.com/ImagingDataCommons/idc-index-data/releases/download/26.0.0/idc_index.parquet
 cargo run --release -- fetch nsclc_radiomics --count 100 --list   # what it would fetch
 cargo run --release -- fetch nsclc_radiomics --count 100
+cargo run --release -- fetch nsclc_radiomics --count 100 --modality SEG --min-slices 1   # tumour segmentations
 ```
 
 Files come from the public `idc-open-data` bucket over anonymous HTTPS; a

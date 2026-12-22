@@ -23,10 +23,10 @@ use burn::tensor::{Device, Int, Tensor, TensorData};
 use std::time::Instant;
 
 /// A stack windowed to `0..=1` and resampled in plane: `depth * image^2`.
-struct Prepared {
-    label: String,
-    depth: usize,
-    data: Vec<f32>,
+pub(crate) struct Prepared {
+    pub label: String,
+    pub depth: usize,
+    pub data: Vec<f32>,
 }
 
 fn prepare(study: &crate::study::Study, stack: &Stack, options: &Options, c: &MiniConfig) -> Result<Prepared, String> {
@@ -89,52 +89,105 @@ fn evaluate(encoder: &Encoder, stack: &Prepared, c: &MiniConfig, stats: (f32, f3
 /// Training stacks, held-out stacks and the slice step they share.
 type Data = (Vec<Prepared>, Vec<Prepared>, f64);
 
-/// One patient per subfolder of `options.study`; the last `hold_out` are
-/// kept for evaluation.
-fn corpus(options: &Options, c: &MiniConfig, hold_out: usize) -> Result<Data, String> {
-    let mut folders: Vec<_> = std::fs::read_dir(&options.study)
-        .map_err(|e| format!("{}: {e}", options.study))?
+/// One patient of a corpus: the largest regular stack of its folder.
+pub(crate) struct Patient {
+    pub prepared: Prepared,
+    /// Median slice step in mm, and (rows, cols).
+    pub step: f64,
+    pub grid: (usize, usize),
+    /// Position of each slice along the slice normal, in mm.
+    pub z: Vec<f64>,
+    pub normal: [f64; 3],
+    /// Multi-frame files of the folder, which may be segmentations.
+    pub multi_frame: Vec<String>,
+    /// The stack windowed at a second in-plane size, when asked for.
+    pub large: Option<Vec<f32>>,
+}
+
+/// The subfolders of a corpus folder, in name order.
+pub(crate) fn patient_folders(root: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut folders: Vec<_> = std::fs::read_dir(root)
+        .map_err(|e| format!("{root}: {e}"))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|path| path.is_dir())
         .collect();
     folders.sort();
+    Ok(folders)
+}
+
+pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &MiniConfig, large: Option<usize>) -> Result<Patient, String> {
+    let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let study = open(&folder.to_string_lossy())?;
+    let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
+    let stack = select(&stacks, options, c.frames)?;
+    let g = stack.geometry();
+    let step = g.step_mm.map(|(_, median, _)| median).ok_or("no slice step")?;
+    let z: Vec<f64> = stack.slices.iter().filter_map(|s| s.position).collect();
+    let orientation = stack.slices.first().and_then(|s| s.orientation).ok_or("no orientation")?;
+    if z.len() != stack.slices.len() {
+        return Err("slices without a position".into());
+    }
+    let volume = Volume::load(&study, stack)?;
+    Ok(Patient {
+        prepared: Prepared {
+            label: name,
+            depth: volume.depth,
+            data: volume.tubelet(0..volume.depth, options.window, c.image),
+        },
+        step,
+        grid: (g.rows, g.cols),
+        z,
+        normal: crate::study::normal(&orientation),
+        multi_frame: study
+            .skipped
+            .iter()
+            .filter(|(_, why)| why.starts_with("multi-frame"))
+            .map(|(name, _)| name.clone())
+            .collect(),
+        large: large.map(|size| volume.tubelet(0..volume.depth, options.window, size)),
+    })
+}
+
+/// Keep the patients that share the median slice step and its grid; the
+/// others are named in `skipped`. Returns the step.
+pub(crate) fn common<T>(patients: Vec<(Patient, T)>, skipped: &mut Vec<String>) -> Result<(Vec<(Patient, T)>, f64), String> {
+    if patients.is_empty() {
+        return Err("no subfolder holds a usable stack".into());
+    }
+    let mut steps: Vec<f64> = patients.iter().map(|p| p.0.step).collect();
+    steps.sort_by(f64::total_cmp);
+    let step_mm = steps[steps.len() / 2];
+    let grid = patients[patients.len() / 2].0.grid;
+    let mut kept = Vec::new();
+    for (patient, extra) in patients {
+        if (patient.step - step_mm).abs() > 0.1 * step_mm || patient.grid != grid {
+            skipped.push(format!(
+                "{}: slice step {} mm or grid differs from the corpus",
+                patient.prepared.label, patient.step
+            ));
+        } else {
+            kept.push((patient, extra));
+        }
+    }
+    Ok((kept, step_mm))
+}
+
+/// Every usable patient of the corpus, with the slice step they share.
+pub(crate) fn corpus_patients(options: &Options, c: &MiniConfig) -> Result<(Vec<Patient>, f64), String> {
+    let folders = patient_folders(&options.study)?;
     let started = Instant::now();
-    // (prepared, slice step, grid)
     let mut usable = Vec::new();
     let mut skipped = Vec::new();
     for folder in &folders {
-        let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        let loaded = (|| {
-            let study = open(&folder.to_string_lossy())?;
-            let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
-            let stack = select(&stacks, options, c.frames)?;
-            let g = stack.geometry();
-            let step = g.step_mm.map(|(_, median, _)| median).ok_or("no slice step")?;
-            let mut prepared = prepare(&study, stack, options, c)?;
-            prepared.label = name.clone();
-            Ok::<_, String>((prepared, step, (g.rows, g.cols)))
-        })();
-        match loaded {
-            Ok(found) => usable.push(found),
-            Err(why) => skipped.push(format!("{name}: {why}")),
+        match load_patient(folder, options, c, None) {
+            Ok(patient) => usable.push((patient, ())),
+            Err(why) => skipped.push(format!(
+                "{}: {why}",
+                folder.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+            )),
         }
     }
-    if usable.is_empty() {
-        return Err(format!("{}: no subfolder holds a usable stack", options.study));
-    }
-    // The corpus shares the median slice step and its grid; the rest is left out.
-    let mut steps: Vec<f64> = usable.iter().map(|u| u.1).collect();
-    steps.sort_by(f64::total_cmp);
-    let step_mm = steps[steps.len() / 2];
-    let grid = usable[usable.len() / 2].2;
-    let mut kept = Vec::new();
-    for (prepared, step, g) in usable {
-        if (step - step_mm).abs() > 0.1 * step_mm || g != grid {
-            skipped.push(format!("{}: slice step {step} mm or grid differs from the corpus", prepared.label));
-        } else {
-            kept.push(prepared);
-        }
-    }
+    let (kept, step_mm) = common(usable, &mut skipped).map_err(|e| format!("{}: {e}", options.study))?;
     println!(
         "corpus      {} patients usable of {} folders, loaded in {:.1} s",
         kept.len(),
@@ -144,23 +197,37 @@ fn corpus(options: &Options, c: &MiniConfig, hold_out: usize) -> Result<Data, St
     for why in &skipped {
         println!("  skipped   {why}");
     }
-    if kept.len() <= hold_out {
+    Ok((kept.into_iter().map(|(p, ())| p).collect(), step_mm))
+}
+
+/// Split off the last `hold_out` items and say which is which.
+pub(crate) fn split<T>(mut items: Vec<T>, hold_out: usize, label: impl Fn(&T) -> &str) -> Result<(Vec<T>, Vec<T>), String> {
+    if items.len() <= hold_out {
         return Err(format!("--hold-out {hold_out} leaves no patient to train on"));
     }
-    let held_out = kept.split_off(kept.len() - hold_out);
+    let held_out = items.split_off(items.len() - hold_out);
     println!(
         "train on    {} patients, {} to {}",
-        kept.len(),
-        kept[0].label,
-        kept[kept.len() - 1].label
+        items.len(),
+        label(&items[0]),
+        label(&items[items.len() - 1])
     );
     println!(
         "hold out    {} patients, {} to {}",
         held_out.len(),
-        held_out[0].label,
-        held_out[held_out.len() - 1].label
+        label(&held_out[0]),
+        label(&held_out[held_out.len() - 1])
     );
-    Ok((kept, held_out, step_mm))
+    Ok((items, held_out))
+}
+
+/// One patient per subfolder of `options.study`; the last `hold_out` are
+/// kept for evaluation.
+fn corpus(options: &Options, c: &MiniConfig, hold_out: usize) -> Result<Data, String> {
+    let (patients, step_mm) = corpus_patients(options, c)?;
+    let prepared: Vec<Prepared> = patients.into_iter().map(|p| p.prepared).collect();
+    let (training, held_out) = split(prepared, hold_out, |p| p.label.as_str())?;
+    Ok((training, held_out, step_mm))
 }
 
 /// The stacks of one study: one held out, the others to train on.
@@ -390,6 +457,18 @@ pub fn train_command(options: Options) -> Result<(), String> {
     );
     if let Some(path) = &options.map {
         after[0].write_png(path)?;
+    }
+    if let Some(path) = &options.save {
+        let saved = crate::mini::Saved { config: c, stats, window: options.window };
+        let notes = [
+            ("steps", options.steps.to_string()),
+            ("batch", options.batch.to_string()),
+            ("seed", options.seed.to_string()),
+            ("trained_on", format!("{} stack(s), {starts} start positions, from {}", training.len(), options.study)),
+            ("final_loss", last_loss.to_string()),
+        ];
+        crate::mini::save_encoder(&target, &saved, &notes, path)?;
+        println!("saved       target encoder to {path}");
     }
     Ok(())
 }

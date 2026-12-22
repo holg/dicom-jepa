@@ -304,6 +304,134 @@ pub fn ema_update(target: Encoder, online: &Encoder, momentum: f32) -> Encoder {
     })
 }
 
+/// Every float parameter with its shape, in visiting order.
+struct Dump(Vec<(Vec<usize>, Vec<f32>)>);
+
+impl ModuleVisitor for Dump {
+    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+        let value = param.val().detach();
+        let shape = value.dims().to_vec();
+        self.0.push((shape, value.into_data().try_to_vec().unwrap_or_default()));
+    }
+}
+
+/// Replace every float parameter by the next stored one, in visiting order.
+struct Fill {
+    stored: std::vec::IntoIter<(Vec<usize>, Vec<f32>)>,
+    problem: Option<String>,
+}
+
+impl ModuleMapper for Fill {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let dims = param.val().dims();
+        match self.stored.next() {
+            Some((shape, values)) if shape == dims && values.len() == dims.iter().product::<usize>() => {
+                param.map(|old| Tensor::<D>::from_data(TensorData::new(values, dims), &old.device()))
+            }
+            Some((shape, _)) => {
+                self.problem.get_or_insert(format!("a tensor of shape {shape:?} where the model has {dims:?}"));
+                param
+            }
+            None => {
+                self.problem.get_or_insert("fewer tensors than the model has parameters".into());
+                param
+            }
+        }
+    }
+}
+
+/// What a saved encoder needs to be used again: its sizes, the input
+/// statistics and the window it was trained with.
+#[derive(Debug, Clone, Copy)]
+pub struct Saved {
+    pub config: MiniConfig,
+    pub stats: (f32, f32),
+    pub window: crate::volume::Window,
+}
+
+const FORMAT: &str = "dicom-jepa MiniJepa3D encoder 1";
+
+/// Write an encoder as safetensors: tensors `encoder.000`, `encoder.001`...
+/// in the module's visiting order, sizes and preprocessing in the metadata.
+pub fn save_encoder(encoder: &Encoder, saved: &Saved, notes: &[(&str, String)], path: &str) -> Result<(), String> {
+    let mut dump = Dump(Vec::new());
+    encoder.visit(&mut dump);
+    let tensors: Vec<_> = dump
+        .0
+        .into_iter()
+        .enumerate()
+        .map(|(i, (shape, values))| (format!("encoder.{i:03}"), shape, values))
+        .collect();
+    if tensors.iter().any(|(_, shape, values)| values.len() != shape.iter().product::<usize>()) {
+        return Err("could not read the encoder's parameters back from the device".into());
+    }
+    let c = &saved.config;
+    let mut metadata: std::collections::BTreeMap<String, String> = [
+        ("format", FORMAT.to_string()),
+        ("frames", c.frames.to_string()),
+        ("image", c.image.to_string()),
+        ("tubelet", c.tubelet.to_string()),
+        ("patch", c.patch.to_string()),
+        ("width", c.width.to_string()),
+        ("depth", c.depth.to_string()),
+        ("heads", c.heads.to_string()),
+        ("input_mean", saved.stats.0.to_string()),
+        ("input_std", saved.stats.1.to_string()),
+        ("window_center", saved.window.center.to_string()),
+        ("window_width", saved.window.width.to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    for (key, value) in notes {
+        metadata.insert(key.to_string(), value.clone());
+    }
+    crate::weights::write(path, &tensors, &metadata)
+}
+
+/// Read an encoder written by [`save_encoder`]; gradients are off.
+pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), String> {
+    let mut ck = crate::weights::Checkpoint::open(path)?;
+    if ck.metadata.get("format").map(String::as_str) != Some(FORMAT) {
+        return Err(format!("{path}: not a MiniJepa3D encoder saved by dicom-jepa"));
+    }
+    let field = |key: &str| ck.metadata.get(key).ok_or_else(|| format!("{path}: no {key} in the metadata"));
+    let size = |key: &str| field(key)?.parse::<usize>().map_err(|_| format!("{path}: bad {key}"));
+    let real = |key: &str| field(key)?.parse::<f32>().map_err(|_| format!("{path}: bad {key}"));
+    let saved = Saved {
+        config: MiniConfig {
+            frames: size("frames")?,
+            image: size("image")?,
+            tubelet: size("tubelet")?,
+            patch: size("patch")?,
+            width: size("width")?,
+            depth: size("depth")?,
+            heads: size("heads")?,
+            ..MiniConfig::DEFAULT
+        },
+        stats: (real("input_mean")?, real("input_std")?),
+        window: crate::volume::Window { center: real("window_center")?, width: real("window_width")? },
+    };
+    let c = &saved.config;
+    if c.tubelet == 0 || c.patch == 0 || c.heads == 0 || c.frames % c.tubelet != 0 || c.image % c.patch != 0 || c.width % c.heads != 0 || c.depth > 64 {
+        return Err(format!("{path}: impossible sizes in the metadata"));
+    }
+    let names: Vec<(String, Vec<usize>)> = ck.entries.iter().map(|(n, e)| (n.clone(), e.shape.clone())).collect();
+    let mut stored = Vec::with_capacity(names.len());
+    for (name, shape) in names {
+        stored.push((shape.clone(), ck.read(&name, &shape)?));
+    }
+    let mut fill = Fill { stored: stored.into_iter(), problem: None };
+    let encoder = Encoder::new(c, device).no_grad().map(&mut fill);
+    if fill.problem.is_none() && fill.stored.next().is_some() {
+        fill.problem = Some("more tensors than the model has parameters".into());
+    }
+    match fill.problem {
+        Some(problem) => Err(format!("{path}: {problem}")),
+        None => Ok((encoder, saved)),
+    }
+}
+
 /// A small deterministic generator, so a run is repeatable from its seed.
 pub struct Rng(pub u64);
 

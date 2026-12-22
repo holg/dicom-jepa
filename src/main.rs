@@ -14,9 +14,11 @@
 
 #![forbid(unsafe_code)]
 
+mod eval;
 mod fetch;
 mod mini;
 mod model;
+mod seg;
 mod similarity;
 mod study;
 mod train;
@@ -39,7 +41,10 @@ const USAGE: &str = "usage:
                     [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
   dicom-jepa train  <folder | study.zip> [--series N] [--acquisition A] [--steps N] [--batch B] [--lr R]
                     [--momentum M] [--seed S] [--window W] [--map out.png]
-  dicom-jepa train  <folder of patient folders> --hold-out K [the train options]
+  dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors]
+  dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
+  dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
+                    [--vjepa file.safetensors]
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
@@ -70,6 +75,12 @@ struct Options {
     seed: u64,
     /// Corpus mode of `train`: this many patients are held out.
     hold_out: Option<usize>,
+    /// Where `train` writes the target encoder.
+    save: Option<String>,
+    /// A MiniJepa3D encoder written by `train --save`.
+    mini: Option<String>,
+    /// V-JEPA 2 weights, to include that encoder in `probe`.
+    vjepa: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -90,6 +101,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         momentum: 0.99,
         seed: 1,
         hold_out: None,
+        save: None,
+        mini: None,
+        vjepa: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -126,6 +140,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--head-chunk" => out.head_chunk = positive()?,
             "--weights" => out.weights = value.clone(),
             "--map" => out.map = Some(value.clone()),
+            "--save" => out.save = Some(value.clone()),
+            "--mini" => out.mini = Some(value.clone()),
+            "--vjepa" => out.vjepa = Some(value.clone()),
             "--window" => {
                 out.window = Window::parse(value)
                     .ok_or("bad --window: soft, lung, bone or center,width")?
@@ -411,6 +428,8 @@ fn main() {
         Some("volume") => parse(&args[1..]).and_then(volume_command),
         Some("embed") => parse(&args[1..]).and_then(embed_command),
         Some("train") => parse(&args[1..]).and_then(train::train_command),
+        Some("align") => parse(&args[1..]).and_then(eval::align_command),
+        Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
         Some("fetch") => fetch::fetch_command(&args[1..]),
         _ => Err(format!("{USAGE}\n{}", fetch::USAGE.trim_start_matches("usage:\n"))),
     };
