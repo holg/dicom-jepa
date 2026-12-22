@@ -460,3 +460,138 @@ paper's claims about SADL concern collapse rates over many seeds and a
 setup with a demand regulariser, neither of which is tested here; and
 the comparison between the two repairs rests on overlapping intervals
 from 16 patients.
+
+## 2026-12-22 · The whole collection: 336 patients to train, 80 held out, one window against three
+
+Commit `df5d855` for the code. Two changes at once, planned before any
+of these runs: the full NSCLC-Radiomics collection instead of its first
+100 patients, and `train --windows soft+lung+bone`, which gives the
+encoder one input channel per HU window.
+
+The plan, fixed in advance: all usable patients in name order, the last
+80 held out; four encoders (variance term at weight 1.0 or SADL at weight
+0.01, each with the soft-tissue window alone or with three windows);
+3,000 steps, batch 16, seed 1; then `align` and `probe` unchanged. No
+weight, step count or model size was changed after seeing results.
+
+The data: 422 CT series (27 GB) and 422 segmentations (8 GB). 416
+patients have a regular stack; six do not (LUNG1-014, -021, -085, -095,
+-194, -246). 336 train (LUNG1-001 to -342), 80 are held out (LUNG1-343
+to -422). One more, LUNG1-128, has no GTV-1 segment (its only
+segmentation in the index is an nnU-Net result of four organs) and is
+left out of the probe. 35,296 distinct tubelet start positions, so 3,000
+steps of 16 are about 1.4 passes, against about 6 over 80 patients
+before. The step count was kept so compute stays comparable with the
+entries above.
+
+**Training**, last logged step:
+
+| | A: variance, 1 window | B: SADL, 1 window | C: variance, 3 windows | D: SADL, 3 windows |
+|---|---|---|---|---|
+| Task loss | 0.25 | 0.45 | 0.16 | 0.42 |
+| Energy that varies | 97 % | 92 % | 97 % | 92 % |
+| Effective rank | 7.6 | 27.9 | 3.8 | 26.8 |
+| Held-out variance across positions | 0.026 | 0.086 | 0.0035 | 0.077 |
+| Seconds for 3,000 steps | 886 | 945 | 919 | 948 |
+
+**Evaluation on the 80 held-out patients.** Random init differs between
+one and three windows, so each pair of columns has its own.
+
+| One window | Random init | A: variance | B: SADL |
+|---|---|---|---|
+| Alignment: median error below lung top | 75 mm | 42 mm | 36 mm |
+| Alignment: rank correlation | +0.28 | +0.68 | +0.78 |
+| Clips, all: AUROC | 0.75 [0.71, 0.79] | 0.80 [0.76, 0.84] | 0.81 [0.76, 0.85] |
+| Clips over the lungs | 0.65 [0.60, 0.70] | 0.70 [0.65, 0.75] | 0.70 [0.65, 0.76] |
+| Tokens | 0.87 [0.84, 0.88] | 0.88 [0.85, 0.90] | 0.89 [0.86, 0.91] |
+| Tokens, same slab only | 0.90 [0.87, 0.93] | 0.90 [0.87, 0.93] | 0.91 [0.87, 0.94] |
+| Clips from the best 8 token scores | 0.40 [0.35, 0.46] | 0.48 [0.43, 0.54] | 0.58 [0.52, 0.63] |
+| Clips, trained minus random init | | +0.05 [+0.03, +0.08] | +0.06 [+0.04, +0.08] |
+| Clips, trained minus height | | -0.03 [-0.06, +0.00] | -0.02 [-0.06, +0.01] |
+| Tokens, trained minus random init | | +0.01 [+0.00, +0.02] | +0.02 [+0.01, +0.03] |
+| Tokens, trained minus position | | +0.00 [-0.02, +0.02] | +0.01 [-0.01, +0.04] |
+
+| Three windows | Random init | C: variance | D: SADL |
+|---|---|---|---|
+| Alignment: median error below lung top | 87 mm | 87 mm | 39 mm |
+| Alignment: rank correlation | +0.22 | +0.24 | +0.65 |
+| Clips, all: AUROC | 0.77 [0.73, 0.81] | 0.78 [0.75, 0.82] | 0.80 [0.76, 0.84] |
+| Clips over the lungs | 0.68 [0.64, 0.72] | 0.69 [0.64, 0.74] | 0.69 [0.63, 0.75] |
+| Tokens | 0.88 [0.85, 0.90] | 0.87 [0.84, 0.89] | 0.91 [0.89, 0.93] |
+| Tokens, same slab only | 0.91 [0.88, 0.94] | 0.90 [0.87, 0.93] | 0.92 [0.89, 0.95] |
+| Clips from the best 8 token scores | 0.46 [0.40, 0.51] | 0.45 [0.39, 0.50] | 0.62 [0.57, 0.67] |
+| Clips, trained minus random init | | +0.01 [-0.01, +0.04] | +0.03 [+0.00, +0.06] |
+| Clips, trained minus height | | -0.04 [-0.08, -0.01] | -0.03 [-0.06, +0.00] |
+| Tokens, trained minus random init | | -0.01 [-0.01, -0.00] | +0.03 [+0.02, +0.04] |
+| Tokens, trained minus position | | -0.01 [-0.03, +0.02] | +0.03 [+0.01, +0.06] |
+
+**References on the same 80 patients** (from the probe run of encoder A):
+
+| | Clips, all | Clips over the lungs | Tokens | Tokens, same slab |
+|---|---|---|---|---|
+| Height (clips) or position (tokens) | 0.83 [0.79, 0.86] | 0.72 [0.67, 0.78] | 0.88 [0.85, 0.90] | 0.85 [0.82, 0.88] |
+| Position, mean and spread of HU | | | 0.88 [0.86, 0.91] | 0.89 [0.85, 0.92] |
+| V-JEPA 2 ViT-L, frozen | 0.85 [0.82, 0.88] | 0.77 [0.72, 0.81] | 0.96 [0.95, 0.97] | 0.96 [0.94, 0.98] |
+
+V-JEPA 2 minus height on clips: +0.02 [-0.00, +0.05]; over the lungs
++0.05 [+0.00, +0.09]. V-JEPA 2 minus position on tokens: +0.09
+[+0.07, +0.11]. Clips scored from its best 8 token scores: 0.80
+[0.76, 0.85], above its own mean pooling over the lungs (0.77).
+
+What this says:
+
+- **The intervals are what was hoped for.** About 0.08 wide for clips and
+  0.05 for tokens, against 0.2 and 0.1 with 16 patients. Differences of
+  three points are now visible.
+- **Frozen V-JEPA 2 is the best encoder here by a wide margin**, on every
+  measure: 0.96 on tokens against 0.87 to 0.91 for MiniJepa3D, and the
+  only one whose clip score is not below height. A general video model,
+  never trained on CT, with unverified port and soft-tissue window only.
+  It is 300 M parameters against 3 M and reads 256 x 256, so this is not
+  a like-for-like comparison, but it is the number to beat.
+- **Both repairs work with one window and are close.** SADL is ahead on
+  alignment (36 mm against 42 mm; rank correlation +0.78 against +0.68)
+  and level on the probes.
+- **With three windows the variance term fails and SADL does not.**
+  Encoder C satisfies the variance term (97 % of energy varies) at an
+  effective rank of 3.8, has the lowest task loss of any run, and is no
+  better than its random initialisation: alignment 87 mm for both, token
+  probe slightly below. This is the weakness noted when the variance term
+  was introduced: every dimension can vary while they all vary together.
+  Encoder D, same input, keeps its rank at 27 and works.
+- **Three windows help SADL on tokens and nowhere else.** D has the best
+  MiniJepa3D token score (0.91) and is the first whose gain over position
+  excludes zero (+0.03 [+0.01, +0.06]). On clips and alignment it is
+  level with or slightly behind B.
+- **No MiniJepa3D beats height on clips.** With 80 patients this is now a
+  finding, not a lack of power: A, C and D are below height with
+  intervals that exclude or touch zero.
+- **More data did not move the single-window encoders much.** Alignment
+  42 mm for the variance term on 80 patients and on 336; SADL 42 mm then,
+  36 mm now. The runs are the same length, so each patient was seen far
+  less often.
+
+Readings that are hypotheses, not findings:
+
+- Why C collapses. A plausible story is that lung and bone windows give
+  each patch a strong coarse density signature that makes the masked
+  block easy to predict without anatomy. I have not looked at what the
+  few directions of C encode. That its effective rank (3.8) is near the
+  number of channels may be coincidence; the unrepaired one-window
+  baseline sat at 1.5.
+- Why three windows help tokens only. It fits the idea that telling
+  tumour from surrounding lung needs the lung window, while position
+  along the body is already in the soft-tissue window.
+
+What limits it:
+
+- One seed per cell. The four-way table has no repeat.
+- The three channels share one input mean and standard deviation. Lung
+  and bone windows have very different value distributions, so this may
+  be part of C's failure and of D's lack of gain on clips. It should be
+  per channel before concluding anything about three windows.
+- Step count was held at 3,000. With four times the data the encoders are
+  probably under-trained relative to the earlier entries.
+- Best-token pooling of linear token scores stays worse than mean pooling
+  for every MiniJepa3D, and better for V-JEPA 2.
+- The V-JEPA 2 port is still unverified against the reference.

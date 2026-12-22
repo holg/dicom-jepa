@@ -87,27 +87,33 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
 
 - Frozen V-JEPA 2 ViT-L on 16 x 256 x 256 clips: 0.55 s per clip, 2.9 GB
   peak, on an Apple M2 Max.
-- MiniJepa3D, 3.1 M parameters, 3,000 steps on 80 NSCLC-Radiomics patients:
-  about 14 minutes; the loss falls from 0.92 to 0.19 without collapse.
-- That baseline encoder turned out to be close to collapse: the context
-  encoder's output has an effective rank of about 1.5 out of 192. On 16
-  held-out patients it is not distinguishable from its random
-  initialisation on any tumour probe.
-- With the SADL penalty at weight 0.01 (one run, one seed, weight not
-  tuned) the effective rank is about 30, cross-patient alignment error
-  falls from 72 mm to 42 mm, and the clip-level tumour probe rises from
-  0.67 to 0.80 AUROC, the first trained encoder here that is separable
-  from random initialisation (+0.12, interval +0.04 to +0.20).
-- A plain variance term (`--var-weight 1`, the fair comparison) recovers
-  most of that at no extra cost: 45 mm and 0.77, with an effective rank of
-  only about 7. SADL is ahead of it on every clip and alignment number,
-  but the probe intervals of the two overlap almost entirely.
-- Neither repaired encoder clearly beats a baseline that only knows the
-  clip's height in the scan (0.77), and the token-level probe barely
-  moves (0.89 to 0.90). Frozen V-JEPA 2 scores 0.72 on clips and 0.90 on
-  tokens.
-- With 16 held-out patients the intervals are about 0.2 wide for clips.
-  Most of the differences that matter are smaller than that.
+- MiniJepa3D, 3.1 M parameters, trains for 3,000 steps in about 15
+  minutes. Without a repair its context encoder collapses to an effective
+  rank of about 1.5 out of 192. Two repairs are in: the SADL penalty and a
+  plain variance term.
+- The current evaluation is the whole of NSCLC-Radiomics: 336 patients to
+  train, 80 held out, intervals from resampling patients.
+- Matching anatomy between held-out patients: 75 mm median error at
+  random initialisation, 42 mm with the variance term, 36 mm with SADL.
+- Linear probes for the tumour segmentation, AUROC on the 80 patients:
+
+  | | 48 mm clips | Single tokens |
+  |---|---|---|
+  | Height or position only | 0.83 | 0.88 |
+  | MiniJepa3D, random init | 0.75 | 0.87 |
+  | MiniJepa3D, variance term | 0.80 | 0.88 |
+  | MiniJepa3D, SADL | 0.81 | 0.89 |
+  | MiniJepa3D, SADL, three HU windows | 0.80 | 0.91 |
+  | V-JEPA 2 ViT-L, frozen | 0.85 | 0.96 |
+
+- So: trained MiniJepa3D encoders are clearly better than random
+  initialisation, none beats knowing the clip's height, and a frozen
+  general video model a hundred times their size is well ahead of all of
+  them. That is the gap to close.
+- With three HU windows the variance term collapses again (effective rank
+  3.8, no better than random) while SADL holds; three windows help SADL
+  on tokens only.
+- One seed per configuration throughout.
 
 ### SADL, an ablation
 
@@ -135,8 +141,8 @@ variance term of VICReg on the same tokens, without the covariance term.
 window instead of the single `--window`. Up to eight of `soft`, `lung`,
 `bone` or `center,width`, joined by `+`. The windows are stored in the
 saved encoder, and `align` and `probe` read them from there. All channels
-share one input mean and standard deviation. Not yet measured: see the
-timeline for results once the runs exist.
+share one input mean and standard deviation, which is a known weakness
+of the first measurements (see the timeline).
 
 ```sh
 cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3000 \
