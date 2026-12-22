@@ -160,10 +160,13 @@ pub struct Predictor {
     blocks: Vec<Block>,
     norm: LayerNorm,
     output: Linear,
+    /// For the loss on visible tokens: the predictor's own estimate of the
+    /// target at the positions it was given. Absent unless asked for.
+    context: Option<Linear>,
 }
 
 impl Predictor {
-    pub fn new(c: &MiniConfig, device: &Device) -> Predictor {
+    pub fn new(c: &MiniConfig, device: &Device, context: bool) -> Predictor {
         Predictor {
             input: LinearConfig::new(c.width, c.predictor_width).init(device),
             mask_token: Param::from_tensor(Tensor::random(
@@ -176,13 +179,15 @@ impl Predictor {
                 .collect(),
             norm: LayerNormConfig::new(c.predictor_width).init(device),
             output: LinearConfig::new(c.predictor_width, c.width).init(device),
+            context: context.then(|| LinearConfig::new(c.predictor_width, c.width).init(device)),
         }
     }
 
     /// `context` is the encoded visible tokens; `positions` is `[1, tokens,
     /// predictor_width]`. Returns predictions for the hidden tokens, `[batch,
-    /// hidden, width]`.
-    pub fn forward(&self, context: Tensor<3>, positions: Tensor<3>, visible: Tensor<1, Int>, hidden: Tensor<1, Int>, heads: usize) -> Tensor<3> {
+    /// hidden, width]`, and with a context head its estimates for the visible
+    /// tokens, `[batch, visible, width]`.
+    pub fn forward(&self, context: Tensor<3>, positions: Tensor<3>, visible: Tensor<1, Int>, hidden: Tensor<1, Int>, heads: usize) -> (Tensor<3>, Option<Tensor<3>>) {
         let [batch, seen, _] = context.dims();
         let [_, _, width] = positions.dims();
         let [count] = hidden.dims();
@@ -192,8 +197,9 @@ impl Predictor {
         for block in &self.blocks {
             x = block.forward(x, heads);
         }
-        let x = self.norm.forward(x).slice([0..batch, seen..seen + count, 0..width]);
-        self.output.forward(x)
+        let x = self.norm.forward(x);
+        let given = self.context.as_ref().map(|head| head.forward(x.clone().slice([0..batch, 0..seen, 0..width])));
+        (self.output.forward(x.slice([0..batch, seen..seen + count, 0..width])), given)
     }
 }
 
@@ -222,6 +228,26 @@ pub fn positions(c: &MiniConfig, width: usize, device: &Device) -> Tensor<3> {
         }
     }
     Tensor::from_data(TensorData::new(data, [1, c.tokens(), width]), device)
+}
+
+/// The weight of each visible token in the loss on visible tokens, after
+/// V-JEPA 2.1: one over the square root of its distance, in tokens, to the
+/// nearest hidden token. A neighbour of the hidden block weighs 1.
+pub fn context_weights(c: &MiniConfig, visible: &[i64], hidden: &[i64]) -> Vec<f32> {
+    let (_, gh, gw) = c.grid();
+    let at = |id: i64| {
+        let id = id as usize;
+        [(id / (gh * gw)) as f32, (id % (gh * gw) / gw) as f32, (id % gw) as f32]
+    };
+    let hidden: Vec<[f32; 3]> = hidden.iter().map(|h| at(*h)).collect();
+    visible
+        .iter()
+        .map(|v| {
+            let v = at(*v);
+            let nearest = hidden.iter().map(|h| (0..3).map(|a| (v[a] - h[a]).powi(2)).sum::<f32>()).fold(f32::INFINITY, f32::min);
+            1.0 / nearest.sqrt().sqrt()
+        })
+        .collect()
 }
 
 /// Token ids of one 3-D block at `corner`, and of everything else.
@@ -638,5 +664,23 @@ mod ema_tests {
         let moved = ema_update(target, &online, 0.0);
         assert!((sum(&moved) - sum(&online)).abs() < 1e-2, "momentum 0 copies the online encoder");
         assert!((sum(&moved) - before).abs() > 1e-3);
+    }
+    #[test]
+    fn visible_tokens_weigh_less_the_farther_they_are_from_the_hidden_block() {
+        let c = MiniConfig::DEFAULT;
+        let (gd, gh, gw) = c.grid();
+        assert_eq!((gd, gh, gw), (8, 8, 8));
+        // Hidden: one token at (2, 3, 3). Visible: its neighbour along a
+        // row, one four columns away, and one off along all three axes.
+        let id = |d: usize, h: usize, w: usize| (d * gh * gw + h * gw + w) as i64;
+        let weights = context_weights(&c, &[id(2, 3, 4), id(2, 3, 7), id(3, 4, 4)], &[id(2, 3, 3)]);
+        assert!((weights[0] - 1.0).abs() < 1e-6);
+        assert!((weights[1] - 0.5).abs() < 1e-6);
+        assert!((weights[2] - 3f32.sqrt().sqrt().recip()).abs() < 1e-6);
+        // With the usual block every visible token is within reach of it.
+        let (visible, hidden) = block_mask(&c, (1, 1, 1));
+        let all = context_weights(&c, &visible, &hidden);
+        assert_eq!(all.len(), visible.len());
+        assert!(all.iter().all(|w| *w > 0.5 && *w <= 1.0));
     }
 }

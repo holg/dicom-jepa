@@ -354,7 +354,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
     let mut rng = Rng(options.seed.max(1) ^ 0x9E37_79B9_7F4A_7C15);
     let mut model = MiniJepa {
         encoder: Encoder::new(&c, &device),
-        predictor: Predictor::new(&c, &device),
+        predictor: Predictor::new(&c, &device, options.context_weight > 0.0),
     };
     // The target starts as a copy of the encoder but must own its parameters:
     // a clone shares them, and switching gradients off on the clone froze
@@ -401,6 +401,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
             ("final_loss", loss.to_string()),
             ("sadl_weight", options.sadl_weight.to_string()),
             ("var_weight", options.var_weight.to_string()),
+            ("context_weight", options.context_weight.to_string()),
         ];
         crate::mini::save_encoder(target, &saved, &notes, path)
     };
@@ -451,6 +452,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
             rng.below(gw - c.mask.2 + 1),
         );
         let (visible, hidden) = block_mask(&c, corner);
+        let near = crate::mini::context_weights(&c, &visible, &hidden);
         let index = |ids: Vec<i64>| {
             let n = ids.len();
             Tensor::<1, Int>::from_data(TensorData::new(ids, [n]), &device)
@@ -462,6 +464,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
         let normed = normalise_tokens(full.clone());
         let wanted = normed.clone().select(1, hidden.clone());
         let context = model.encoder.forward(patches, pos.clone(), Some(visible.clone()), c.heads);
+        let seen = (options.context_weight > 0.0).then(|| normed.clone().select(1, visible.clone()));
         // SADL: H is the context encoder's output, Z the normalised targets.
         // With weight 0 it is only measured, on the steps that are logged,
         // and stays out of the graph.
@@ -474,7 +477,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
         };
         // The variance term, the other repair for a collapsing encoder.
         let variance = (options.var_weight > 0.0).then(|| crate::mini::variance_penalty(context.clone()));
-        let predicted = model
+        let (predicted, given) = model
             .predictor
             .forward(context, pos_predictor.clone(), visible, hidden, c.heads);
         let task = (predicted - wanted).abs().mean();
@@ -484,6 +487,15 @@ pub fn train_command(options: Options) -> Result<(), String> {
         };
         if let Some(v) = &variance {
             loss = loss + v.clone() * options.var_weight;
+        }
+        // The loss on visible tokens of V-JEPA 2.1: the predictor's estimate
+        // of the target at the positions it was given, weighted by nearness
+        // to the hidden block, and ramped in over the warm-up steps.
+        if let (Some(given), Some(seen)) = (given, seen) {
+            let count = near.len();
+            let near = Tensor::<3>::from_data(TensorData::new(near, [1, count, 1]), &device);
+            let ramp = ((step + 1) as f32 / warmup as f32).min(1.0);
+            loss = loss + ((given - seen).abs() * near).mean() * (options.context_weight * ramp);
         }
 
         let progress = step as f64 / options.steps as f64;

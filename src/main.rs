@@ -44,7 +44,7 @@ const USAGE: &str = "usage:
                     [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
   dicom-jepa train  <folder | study.zip> [--series N] [--acquisition A] [--steps N] [--batch B] [--lr R]
                                         [--momentum M] [--seed S] [--window W] [--map out.png]
-                    [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q] [--var-weight V]
+                    [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q] [--var-weight V] [--context-weight C]
                     [--windows soft+lung+bone]   one input channel per window
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors] [--save-every N]
   dicom-jepa adapt  <folder of patient folders> --hold-out K [--steps N] [--batch B] [--lr R] [--momentum M] [--seed S]
@@ -122,6 +122,8 @@ struct Options {
     sadl: sadl::SadlConfig,
     /// Weight of the variance term in `train`; 0 leaves it out.
     var_weight: f32,
+    /// `train`: weight of the loss on visible tokens (V-JEPA 2.1); 0 leaves it out.
+    context_weight: f32,
 }
 
 impl Options {
@@ -170,6 +172,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
         var_weight: 0.0,
+        context_weight: 0.0,
     };
     let mut i = 0;
     while i < args.len() {
@@ -228,6 +231,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
+            "--context-weight" => out.context_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--context-weight needs a number, 0 or more")?,
             "--sadl-weight" => out.sadl_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--sadl-weight needs a number, 0 or more")?,
             "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
             "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,

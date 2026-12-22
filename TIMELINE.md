@@ -741,3 +741,28 @@ alignment check and probe, once with the soft-tissue window copied to
 three channels and once with the three HU windows as colours. The
 comparison is frozen V-JEPA 2: 33 mm, clips 0.85, tokens 0.96 with one
 window; 30 mm, clips 0.87, tokens 0.96 with three.
+
+## 2026-12-22 · `train --context-weight`: the loss on visible tokens, built
+
+No result yet; this records what was built and what the run is set to.
+
+V-JEPA 2.1 adds a loss on the tokens the predictor was given: its own
+estimate of the target at those positions, mean absolute error, each
+token weighted by one over the square root of its distance to the nearest
+hidden token. `train --context-weight L` adds that to MiniJepa3D, read
+from Meta's training code (`app/vjepa_2_1`): a second linear head on the
+predictor, the same normalised targets, the weight ramped in over the
+warm-up steps. The other half of V-JEPA 2.1, supervising several depths
+of the encoder, is not built. With the weight at 0 nothing changes: the
+first steps of run B are reproduced to the printed digits.
+
+With one 6 x 6 x 6 block hidden in 8 x 8 x 8 tokens, every visible token
+is within 3.5 tokens of the block, so the weights only range from 1 to
+0.53: here the weighting matters much less than in the original.
+
+Set before the run (F): run E again (SADL 0.01, three HU windows, one
+mean and standard deviation per channel, 3,000 steps, seed 1, 336
+training patients) with `--context-weight 0.5`, the value in Meta's
+configuration, not tuned. The head changes the random initialisation, so
+F and E differ in more than the loss; one seed each. The comparison is E:
+36 mm, clips 0.82, tokens 0.91, tokens above position +0.04.
