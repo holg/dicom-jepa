@@ -10,7 +10,7 @@
 
 use crate::weights::Checkpoint;
 use burn::tensor::activation::{gelu, softmax};
-use burn::tensor::{Device, Tensor, TensorData};
+use burn::tensor::{Device, Int, Tensor, TensorData};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -114,6 +114,29 @@ struct Layer {
     fc2: Linear,
 }
 
+impl Layer {
+    fn load(ck: &mut Checkpoint, p: &str, h: usize, mlp: usize, eps: f32, device: &Device) -> Result<Layer, String> {
+        Ok(Layer {
+            norm1: LayerNorm::load(ck, &format!("{p}.norm1"), h, eps, device)?,
+            query: Linear::load(ck, &format!("{p}.attention.query"), h, h, device)?,
+            key: Linear::load(ck, &format!("{p}.attention.key"), h, h, device)?,
+            value: Linear::load(ck, &format!("{p}.attention.value"), h, h, device)?,
+            proj: Linear::load(ck, &format!("{p}.attention.proj"), h, h, device)?,
+            norm2: LayerNorm::load(ck, &format!("{p}.norm2"), h, eps, device)?,
+            fc1: Linear::load(ck, &format!("{p}.mlp.fc1"), h, mlp, device)?,
+            fc2: Linear::load(ck, &format!("{p}.mlp.fc2"), mlp, h, device)?,
+        })
+    }
+
+    /// One transformer block on `[tokens, width]`.
+    fn forward(&self, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize) -> Tensor<2> {
+        let y = attention(self, self.norm1.forward(x.clone()), heads, cos, sin, head_chunk);
+        let x = x + y;
+        let y = self.norm2.forward(x.clone());
+        x + self.fc2.forward(gelu(self.fc1.forward(y)))
+    }
+}
+
 pub struct Encoder {
     pub config: Config,
     patch: Linear,
@@ -144,17 +167,7 @@ impl Encoder {
         };
         let mut layers = Vec::with_capacity(c.layers);
         for i in 0..c.layers {
-            let p = format!("encoder.layer.{i}");
-            layers.push(Layer {
-                norm1: LayerNorm::load(ck, &format!("{p}.norm1"), h, c.eps, device)?,
-                query: Linear::load(ck, &format!("{p}.attention.query"), h, h, device)?,
-                key: Linear::load(ck, &format!("{p}.attention.key"), h, h, device)?,
-                value: Linear::load(ck, &format!("{p}.attention.value"), h, h, device)?,
-                proj: Linear::load(ck, &format!("{p}.attention.proj"), h, h, device)?,
-                norm2: LayerNorm::load(ck, &format!("{p}.norm2"), h, c.eps, device)?,
-                fc1: Linear::load(ck, &format!("{p}.mlp.fc1"), h, h * c.mlp_ratio, device)?,
-                fc2: Linear::load(ck, &format!("{p}.mlp.fc2"), h * c.mlp_ratio, h, device)?,
-            });
+            layers.push(Layer::load(ck, &format!("encoder.layer.{i}"), h, h * c.mlp_ratio, c.eps, device)?);
         }
         Ok(Encoder {
             config,
@@ -177,51 +190,125 @@ impl Encoder {
         let c = self.config;
         let tokens = c.tokens(frames);
         let patches = patchify(clip, frames, &c, mean, std);
-        let mut x = self.patch.forward(Tensor::from_data(
+        let x = self.patch.forward(Tensor::from_data(
             TensorData::new(patches, [tokens, c.patch_len()]),
             &self.device,
         ));
-        let (cos, sin) = rotary_tables(frames, &c, &self.device);
+        let ids: Vec<usize> = (0..tokens).collect();
+        self.layers(x, &ids, head_chunk)
+    }
+
+    /// The transformer blocks and the final norm on embedded patches; `ids`
+    /// are the tokens' positions in the full clip (frame pair, row, column
+    /// in one number), which is all the blocks know about position.
+    fn layers(&self, mut x: Tensor<2>, ids: &[usize], head_chunk: usize) -> Tensor<2> {
+        let c = self.config;
+        let (cos, sin) = rotary_tables(ids, c.grid(), c.hidden / c.heads, &self.device);
         for layer in &self.layers {
-            let y = layer.norm1.forward(x.clone());
-            let y = self.attention(layer, y, &cos, &sin, head_chunk);
-            x = x + y;
-            let y = layer.norm2.forward(x.clone());
-            let y = layer.fc2.forward(gelu(layer.fc1.forward(y)));
-            x = x + y;
+            x = layer.forward(x, c.heads, &cos, &sin, head_chunk);
         }
         self.norm.forward(x)
     }
+}
 
-    fn attention(&self, layer: &Layer, x: Tensor<2>, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize) -> Tensor<2> {
-        let c = self.config;
-        let [tokens, _] = x.dims();
-        let head = c.hidden / c.heads;
-        // [tokens, hidden] -> [heads, tokens, head]
-        let split = |t: Tensor<2>| t.reshape([tokens, c.heads, head]).swap_dims(0, 1);
-        let rotate = |t: Tensor<3>| -> Tensor<3> {
-            // Pairs (a, b) -> (-b, a), then x * cos + pairs * sin.
-            let pairs: Tensor<4> = t.clone().reshape([c.heads, tokens, head / 2, 2]);
-            let a = pairs.clone().slice([0..c.heads, 0..tokens, 0..head / 2, 0..1]);
-            let b = pairs.slice([0..c.heads, 0..tokens, 0..head / 2, 1..2]);
-            let turned: Tensor<3> = Tensor::cat(vec![b.neg(), a], 3).reshape([c.heads, tokens, head]);
-            t * cos.clone() + turned * sin.clone()
-        };
-        let q = rotate(split(layer.query.forward(x.clone())));
-        let k = rotate(split(layer.key.forward(x.clone())));
-        let v = split(layer.value.forward(x));
-        let scale = (head as f32).powf(-0.5);
-        let mut parts = Vec::new();
-        let mut start = 0;
-        while start < c.heads {
-            let end = (start + head_chunk.max(1)).min(c.heads);
-            let part = |t: &Tensor<3>| t.clone().slice([start..end, 0..tokens, 0..head]);
-            let weights = softmax(part(&q).matmul(part(&k).swap_dims(1, 2)) * scale, 2);
-            parts.push(weights.matmul(part(&v)));
-            start = end;
+fn attention(layer: &Layer, x: Tensor<2>, heads: usize, cos: &Tensor<3>, sin: &Tensor<3>, head_chunk: usize) -> Tensor<2> {
+    let [tokens, hidden] = x.dims();
+    let head = hidden / heads;
+    // [tokens, hidden] -> [heads, tokens, head]
+    let split = |t: Tensor<2>| t.reshape([tokens, heads, head]).swap_dims(0, 1);
+    let rotate = |t: Tensor<3>| -> Tensor<3> {
+        // Pairs (a, b) -> (-b, a), then x * cos + pairs * sin.
+        let pairs: Tensor<4> = t.clone().reshape([heads, tokens, head / 2, 2]);
+        let a = pairs.clone().slice([0..heads, 0..tokens, 0..head / 2, 0..1]);
+        let b = pairs.slice([0..heads, 0..tokens, 0..head / 2, 1..2]);
+        let turned: Tensor<3> = Tensor::cat(vec![b.neg(), a], 3).reshape([heads, tokens, head]);
+        t * cos.clone() + turned * sin.clone()
+    };
+    let q = rotate(split(layer.query.forward(x.clone())));
+    let k = rotate(split(layer.key.forward(x.clone())));
+    let v = split(layer.value.forward(x));
+    let scale = (head as f32).powf(-0.5);
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < heads {
+        let end = (start + head_chunk.max(1)).min(heads);
+        let part = |t: &Tensor<3>| t.clone().slice([start..end, 0..tokens, 0..head]);
+        let weights = softmax(part(&q).matmul(part(&k).swap_dims(1, 2)) * scale, 2);
+        parts.push(weights.matmul(part(&v)));
+        start = end;
+    }
+    let out: Tensor<3> = Tensor::cat(parts, 0);
+    layer.proj.forward(out.swap_dims(0, 1).reshape([tokens, hidden]))
+}
+
+/// The V-JEPA 2 predictor: from the encoder's tokens at some positions of a
+/// clip, the encoder's tokens at other positions. `predictor.*` tensors of
+/// the same checkpoint; twelve blocks of width 384.
+/// Checked against the reference; not yet used outside the tests.
+#[allow(dead_code)]
+pub struct Predictor {
+    grid: usize,
+    heads: usize,
+    input: Linear,
+    /// `[mask tokens, width]`.
+    mask_tokens: Tensor<2>,
+    layers: Vec<Layer>,
+    norm: LayerNorm,
+    output: Linear,
+    device: Device,
+}
+
+#[allow(dead_code)]
+impl Predictor {
+    /// Width, blocks, heads and mask tokens of `vjepa2-vitl-fpc64-256`.
+    const SIZES: (usize, usize, usize, usize) = (384, 12, 12, 10);
+
+    pub fn load(ck: &mut Checkpoint, config: Config, device: &Device) -> Result<Predictor, String> {
+        let (w, depth, heads, masks) = Self::SIZES;
+        let tokens = ck.read("predictor.embeddings.mask_tokens", &[masks, 1, 1, w])?;
+        let mut layers = Vec::with_capacity(depth);
+        for i in 0..depth {
+            layers.push(Layer::load(ck, &format!("predictor.layer.{i}"), w, w * 4, config.eps, device)?);
         }
-        let out: Tensor<3> = Tensor::cat(parts, 0);
-        layer.proj.forward(out.swap_dims(0, 1).reshape([tokens, c.hidden]))
+        Ok(Predictor {
+            grid: config.grid(),
+            heads,
+            input: Linear::load(ck, "predictor.embeddings.predictor_embeddings", config.hidden, w, device)?,
+            mask_tokens: Tensor::from_data(TensorData::new(tokens, [masks, w]), device),
+            layers,
+            norm: LayerNorm::load(ck, "predictor.layernorm", w, config.eps, device)?,
+            output: Linear::load(ck, "predictor.proj", w, config.hidden, device)?,
+            device: device.clone(),
+        })
+    }
+
+    /// Predict the encoder's tokens at `wanted` from its tokens `context`
+    /// (`[given.len(), hidden]`) at `given`; both are positions in the full
+    /// clip. `mask_token` chooses among the learned mask tokens. Returns
+    /// `[wanted.len(), hidden]`.
+    pub fn forward(&self, context: Tensor<2>, given: &[usize], wanted: &[usize], mask_token: usize, head_chunk: usize) -> Tensor<2> {
+        let [masks, width] = self.mask_tokens.dims();
+        let token = self.mask_tokens.clone().slice([mask_token % masks..mask_token % masks + 1, 0..width]);
+        let x = Tensor::cat(vec![self.input.forward(context), token.expand([wanted.len(), width])], 0);
+        // The blocks see the tokens in the order of their positions.
+        let ids: Vec<usize> = given.iter().chain(wanted).copied().collect();
+        let mut order: Vec<usize> = (0..ids.len()).collect();
+        order.sort_by_key(|i| ids[*i]);
+        let mut back = vec![0usize; ids.len()];
+        for (place, from) in order.iter().enumerate() {
+            back[*from] = place;
+        }
+        let index = |v: &[usize]| {
+            Tensor::<1, Int>::from_data(TensorData::new(v.iter().map(|i| *i as i64).collect::<Vec<_>>(), [v.len()]), &self.device)
+        };
+        let sorted: Vec<usize> = order.iter().map(|i| ids[*i]).collect();
+        let mut x = x.select(0, index(&order));
+        let (cos, sin) = rotary_tables(&sorted, self.grid, width / self.heads, &self.device);
+        for layer in &self.layers {
+            x = layer.forward(x, self.heads, &cos, &sin, head_chunk);
+        }
+        let x = self.norm.forward(x).select(0, index(&back[given.len()..]));
+        self.output.forward(x)
     }
 }
 
@@ -258,22 +345,20 @@ pub fn patchify(clip: &[f32], frames: usize, c: &Config, mean: [f32; 3], std: [f
 /// remainder is left alone (cos 1, sin 0). Within each third the frequency
 /// table is laid out twice end to end, as the reference does, rather than
 /// repeated per pair.
-fn rotary_tables(frames: usize, c: &Config, device: &Device) -> (Tensor<3>, Tensor<3>) {
-    let head = c.hidden / c.heads;
+fn rotary_tables(ids: &[usize], g: usize, head: usize, device: &Device) -> (Tensor<3>, Tensor<3>) {
     let axis = 2 * ((head / 3) / 2);
     let half = axis / 2;
-    let g = c.grid();
-    let tokens = c.tokens(frames);
+    let tokens = ids.len();
     let mut cos = vec![1f32; tokens * head];
     let mut sin = vec![0f32; tokens * head];
-    for id in 0..tokens {
+    for (row, id) in ids.iter().enumerate() {
         let positions = [id / (g * g), id % (g * g) / g, id % g];
         for (a, pos) in positions.iter().enumerate() {
             for j in 0..axis {
                 let omega = 1.0 / 10000f32.powf((j % half) as f32 / half as f32);
                 let angle = *pos as f32 * omega;
-                cos[id * head + a * axis + j] = angle.cos();
-                sin[id * head + a * axis + j] = angle.sin();
+                cos[row * head + a * axis + j] = angle.cos();
+                sin[row * head + a * axis + j] = angle.sin();
             }
         }
     }
@@ -287,19 +372,13 @@ fn rotary_tables(frames: usize, c: &Config, device: &Device) -> (Tensor<3>, Tens
 mod reference_tests {
     use super::*;
 
-    /// The port against the reference implementation, on the synthetic clip
-    /// described in the fixture. Needs the 1.3 GB checkpoint, so it only
-    /// runs on request: `cargo test --release -- --ignored reference`.
-    #[test]
-    #[ignore = "needs tmp/weights/vjepa2-vitl-fpc64-256.safetensors (scripts/fetch-weights.sh)"]
-    fn encoder_matches_the_reference_implementation() {
+    fn checkpoint() -> Checkpoint {
         let path = std::env::var("DICOM_JEPA_VJEPA").unwrap_or("tmp/weights/vjepa2-vitl-fpc64-256.safetensors".into());
-        let (device, _) = crate::device();
-        let mut checkpoint = crate::weights::Checkpoint::open(&path).unwrap();
-        let config = Config::VIT_L_256;
-        let encoder = Encoder::load(&mut checkpoint, config, &device).unwrap();
+        Checkpoint::open(&path).unwrap()
+    }
 
-        let (frames, size) = (16usize, config.image);
+    /// The synthetic clip of the fixture.
+    fn clip(frames: usize, size: usize) -> Vec<f32> {
         let mut clip = Vec::with_capacity(frames * size * size);
         for t in 0..frames {
             for y in 0..size {
@@ -308,47 +387,89 @@ mod reference_tests {
                 }
             }
         }
-        let out = encoder.forward(&clip, frames, crate::MEAN, crate::STD, 4);
-        assert_eq!(out.dims(), [2048, config.hidden]);
-        let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
-        if let Ok(dump) = std::env::var("DICOM_JEPA_DUMP") {
-            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-            std::fs::write(dump, bytes).unwrap();
-        }
+        clip
+    }
 
+    /// Compare `values` (rows of `width`) with the fixture's lines: `all`
+    /// holds mean, standard deviation and norm, `row` the first values of
+    /// one row. Returns the largest difference over the row values.
+    fn compare(values: &[f32], width: usize, all: &str, row: &str, expected: usize) -> f64 {
         let n = values.len() as f64;
         let mean = values.iter().map(|v| *v as f64).sum::<f64>() / n;
         let squares = values.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
         let ours = [mean, (squares / n - mean * mean).sqrt(), squares.sqrt()];
-
-        let mut worst = 0f64;
-        let mut seen = 0;
+        let (mut worst, mut seen) = (0f64, 0);
         for line in include_str!("../fixtures/vjepa2-vitl-fpc64-256.reference.txt").lines() {
             let mut words = line.split_whitespace();
             match words.next() {
-                Some("all") => {
+                Some(word) if word == all => {
                     for (ours, theirs) in ours.iter().zip(words) {
                         let theirs: f64 = theirs.parse().unwrap();
-                        println!("all: ours {ours:.6}, reference {theirs:.6}");
+                        println!("{all}: ours {ours:.6}, reference {theirs:.6}");
                         assert!((ours - theirs).abs() <= 1e-4 * theirs.abs().max(1.0), "{ours} against {theirs}");
                         seen += 1;
                     }
                 }
-                Some("token") => {
-                    let token: usize = words.next().unwrap().parse().unwrap();
+                Some(word) if word == row => {
+                    let at: usize = words.next().unwrap().parse().unwrap();
                     for (i, theirs) in words.enumerate() {
                         let theirs: f64 = theirs.parse().unwrap();
-                        let ours = values[token * config.hidden + i] as f64;
-                        worst = worst.max((ours - theirs).abs());
+                        worst = worst.max((values[at * width + i] as f64 - theirs).abs());
                         seen += 1;
                     }
                 }
                 _ => {}
             }
         }
-        println!("largest difference over the listed token values: {worst:.2e}");
-        assert_eq!(seen, 3 + 64);
-        assert!(worst < TOLERANCE, "largest difference {worst}");
+        println!("largest difference over the listed {row} values: {worst:.2e}");
+        assert_eq!(seen, expected);
+        worst
+    }
+
+    fn dump(values: &[f32], variable: &str) {
+        if let Ok(path) = std::env::var(variable) {
+            std::fs::write(path, values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+    }
+
+    /// The port against the reference implementation, on the synthetic clip
+    /// described in the fixture. Needs the 1.3 GB checkpoint, so it only
+    /// runs on request: `cargo test --release -- --ignored reference`.
+    #[test]
+    #[ignore = "needs tmp/weights/vjepa2-vitl-fpc64-256.safetensors (scripts/fetch-weights.sh)"]
+    fn encoder_matches_the_reference_implementation() {
+        let (device, _) = crate::device();
+        let config = Config::VIT_L_256;
+        let encoder = Encoder::load(&mut checkpoint(), config, &device).unwrap();
+        let out = encoder.forward(&clip(16, config.image), 16, crate::MEAN, crate::STD, 4);
+        assert_eq!(out.dims(), [2048, config.hidden]);
+        let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
+        dump(&values, "DICOM_JEPA_DUMP");
+        assert!(compare(&values, config.hidden, "all", "token", 3 + 64) < TOLERANCE);
+    }
+
+    /// The predictor on the encoder's tokens, with the masks of the fixture.
+    #[test]
+    #[ignore = "needs tmp/weights/vjepa2-vitl-fpc64-256.safetensors (scripts/fetch-weights.sh)"]
+    fn predictor_matches_the_reference_implementation() {
+        let (device, _) = crate::device();
+        let config = Config::VIT_L_256;
+        let mut ck = checkpoint();
+        let encoder = Encoder::load(&mut ck, config, &device).unwrap();
+        let predictor = Predictor::load(&mut ck, config, &device).unwrap();
+        let g = config.grid();
+        let inside = |id: &usize| (2..6).contains(&(id / (g * g))) && (4..12).contains(&(id % (g * g) / g)) && (4..12).contains(&(id % g));
+        let wanted: Vec<usize> = (0..2048).filter(inside).collect();
+        let given: Vec<usize> = (0..2048).filter(|id| !inside(id) && id % 2 == 0).collect();
+        assert_eq!((given.len(), wanted.len()), (896, 256));
+
+        let tokens = encoder.forward(&clip(16, config.image), 16, crate::MEAN, crate::STD, 4);
+        let index = Tensor::<1, Int>::from_data(TensorData::new(given.iter().map(|i| *i as i64).collect::<Vec<_>>(), [given.len()]), &device);
+        let out = predictor.forward(tokens.select(0, index), &given, &wanted, 1, 4);
+        assert_eq!(out.dims(), [256, config.hidden]);
+        let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
+        dump(&values, "DICOM_JEPA_DUMP_PREDICTOR");
+        assert!(compare(&values, config.hidden, "predicted", "prediction", 3 + 56) < TOLERANCE);
     }
 
     const TOLERANCE: f64 = 1e-3;

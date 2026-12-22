@@ -165,8 +165,9 @@ cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3
   5.27.1 on PyTorch 2.16.0; a sample of them is in
   [fixtures/](fixtures/vjepa2-vitl-fpc64-256.reference.txt) and
   `cargo test --release -- --ignored reference` checks the port against
-  it (it needs the checkpoint). Other clip lengths and the predictor are
-  not covered.
+  it (it needs the checkpoint). The predictor is ported and checked the
+  same way (relative error 3e-6 on 256 predicted tokens); nothing uses it
+  yet. Other clip lengths are not covered.
 - Preprocessing differs from the video pipeline on purpose: the full field
   of view is resized to 256 x 256 (the reference resizes to 292 and
   centre-crops), and one grey channel is copied to three.
