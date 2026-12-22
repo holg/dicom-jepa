@@ -595,3 +595,60 @@ What limits it:
 - Best-token pooling of linear token scores stays worse than mean pooling
   for every MiniJepa3D, and better for V-JEPA 2.
 - The V-JEPA 2 port is still unverified against the reference.
+
+## 2026-12-22 · Loose ends of the four-way table: per-channel statistics, V-JEPA 2 alignment, the port checked
+
+Commit `14ff847`. Three things the previous entry left open.
+
+**The V-JEPA 2 port is now checked against the reference.** The
+reference implementation (`transformers` 5.27.1, PyTorch 2.16.0, CPU,
+float32) was run once, outside this repository, on a synthetic clip of
+16 x 256 x 256 given by a formula. Against it the Rust port on Metal has
+a relative error of 1.7e-5 over all 2,048 x 1,024 output values; the
+largest single difference is 3e-3 (the values have a standard deviation
+of 3), and the smallest cosine between matching tokens is 0.99999997.
+A sample of the reference values is in `fixtures/`, and
+`cargo test --release -- --ignored reference` compares the port with
+them. This removes the caveat carried since the first entry, for clips
+of 16 frames; the predictor is not ported or checked.
+
+**Run E: D again with one mean and standard deviation per channel.**
+Same settings as D (SADL 0.01, soft + lung + bone, 3,000 steps, batch
+16, seed 1). The statistics: soft 0.09 / 0.21, lung 0.40 / 0.28, bone
+0.06 / 0.12; D used 0.18 / 0.26 for all three. End of training: loss
+0.42, effective rank 24.3, 90 % of energy varies.
+
+| 80 held-out patients | B: SADL, 1 window | D: SADL, 3 windows, shared statistics | E: SADL, 3 windows, per channel |
+|---|---|---|---|
+| Alignment: median error below lung top | 36 mm | 39 mm | 36 mm |
+| Alignment: rank correlation | +0.78 | +0.65 | +0.82 |
+| Clips, all: AUROC | 0.81 [0.76, 0.85] | 0.80 [0.76, 0.84] | 0.82 [0.78, 0.86] |
+| Clips, trained minus height | -0.02 [-0.06, +0.01] | -0.03 [-0.06, +0.00] | -0.01 [-0.04, +0.02] |
+| Clips over the lungs | 0.70 [0.65, 0.76] | 0.69 [0.63, 0.75] | 0.72 [0.67, 0.77] |
+| Tokens | 0.89 [0.86, 0.91] | 0.91 [0.89, 0.93] | 0.91 [0.89, 0.93] |
+| Tokens, same slab only | 0.91 [0.87, 0.94] | 0.92 [0.89, 0.95] | 0.93 [0.89, 0.95] |
+| Tokens, trained minus position | +0.01 [-0.01, +0.04] | +0.03 [+0.01, +0.06] | +0.04 [+0.01, +0.06] |
+| Clips from the best 8 token scores | 0.58 [0.52, 0.63] | 0.62 [0.57, 0.67] | 0.60 [0.55, 0.64] |
+
+Random init with per-channel statistics, for reference: alignment 81 mm,
+clips 0.78, tokens 0.88.
+
+**V-JEPA 2 in the alignment check** (soft-tissue window, mean of its
+tokens per clip): median error 33 mm below the lung top, rank
+correlation +0.83. MiniJepa3D E: 36 mm and +0.82.
+
+What this says:
+
+- Per-channel statistics repair what three windows lost on alignment
+  (rank correlation +0.65 to +0.82) and keep the gain on tokens. E is
+  the best MiniJepa3D on every row but the last, and the first that is
+  level with height on clips instead of below it.
+- On alignment a 3 M parameter encoder trained on 336 patients is close
+  to frozen V-JEPA 2 (36 mm against 33 mm). On the tumour probes it is
+  not: tokens 0.91 against 0.96, clips 0.82 against 0.85.
+- E against D and B is one seed each, and the intervals overlap widely;
+  only the alignment change is large.
+
+The variance-term run with three windows (C) was not repeated with
+per-channel statistics, so whether its collapse was partly due to the
+shared statistics is not known.

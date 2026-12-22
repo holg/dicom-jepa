@@ -47,7 +47,7 @@ const USAGE: &str = "usage:
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors]
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
-                    [--vjepa file.safetensors]
+                    [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone]
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
@@ -87,6 +87,9 @@ struct Options {
     mini: Option<String>,
     /// V-JEPA 2 weights, to include that encoder in `probe`.
     vjepa: Option<String>,
+    /// Three windows for the colour channels of V-JEPA 2; empty: `window`
+    /// copied to all three.
+    vjepa_windows: Vec<Window>,
     /// Weight of the SADL penalty in `train`; 0 leaves it out.
     sadl_weight: f32,
     sadl: sadl::SadlConfig,
@@ -127,6 +130,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         save: None,
         mini: None,
         vjepa: None,
+        vjepa_windows: Vec::new(),
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
         var_weight: 0.0,
@@ -174,6 +178,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
             "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,
             "--sadl-target-q" => out.sadl.target_q = Some(value.parse().ok().filter(|v: &f64| *v > 0.0 && *v <= 1.0).ok_or("--sadl-target-q needs a number in 0..=1, above 0")?),
+            "--vjepa-windows" => {
+                out.vjepa_windows = value
+                    .split('+')
+                    .map(Window::parse)
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|w| w.len() == 3)
+                    .ok_or("bad --vjepa-windows: three of soft, lung, bone or center,width joined by +")?
+            }
             "--windows" => {
                 out.windows = value
                     .split('+')

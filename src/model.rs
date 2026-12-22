@@ -167,7 +167,9 @@ impl Encoder {
 
     /// Encode one clip. `clip` is `frames * image * image` values in `0..=1`,
     /// frame by frame, row-major; each is copied to the three colour channels
-    /// and normalised with `mean` and `std`. Returns `[tokens, hidden]`.
+    /// and normalised with `mean` and `std`. A clip three times as long holds
+    /// three planes per frame, one for each colour channel. Returns
+    /// `[tokens, hidden]`.
     ///
     /// `head_chunk` bounds memory: attention weights are `heads * tokens^2`
     /// floats per layer, computed for this many heads at a time.
@@ -228,13 +230,16 @@ impl Encoder {
 /// `Conv3d(...).flatten(2)` gives and the rotary positions assume.
 pub fn patchify(clip: &[f32], frames: usize, c: &Config, mean: [f32; 3], std: [f32; 3]) -> Vec<f32> {
     let (p, g, s) = (c.patch, c.grid(), c.image);
+    let planes = clip.len() / (frames * s * s);
+    assert!(clip.len() == frames * planes * s * s && (planes == 1 || planes == c.channels), "clip of the wrong length");
     let mut out = Vec::with_capacity(c.tokens(frames) * c.patch_len());
     for t in 0..frames / c.tubelet {
         for gy in 0..g {
             for gx in 0..g {
                 for ch in 0..c.channels {
                     for kt in 0..c.tubelet {
-                        let frame = &clip[(t * c.tubelet + kt) * s * s..];
+                        let plane = (t * c.tubelet + kt) * planes + if planes == 1 { 0 } else { ch };
+                        let frame = &clip[plane * s * s..];
                         for ky in 0..p {
                             let row = (gy * p + ky) * s + gx * p;
                             out.extend(frame[row..row + p].iter().map(|v| (v - mean[ch]) / std[ch]));
@@ -347,4 +352,21 @@ mod reference_tests {
     }
 
     const TOLERANCE: f64 = 1e-3;
+
+    #[test]
+    fn three_planes_per_frame_become_the_colour_channels() {
+        let c = Config::VIT_L_256;
+        let (frames, s) = (2usize, c.image);
+        // Plane k of every frame holds the value k.
+        let clip: Vec<f32> = (0..frames * 3 * s * s).map(|i| ((i / (s * s)) % 3) as f32).collect();
+        let out = patchify(&clip, frames, &c, [0.0; 3], [1.0; 3]);
+        let per_channel = c.tubelet * c.patch * c.patch;
+        assert_eq!(out.len(), c.tokens(frames) * c.patch_len());
+        for (i, v) in out.iter().enumerate() {
+            assert_eq!(*v, ((i % c.patch_len()) / per_channel) as f32);
+        }
+        // One plane per frame is copied to all three.
+        let grey = patchify(&vec![0.5; frames * s * s], frames, &c, [0.0; 3], [1.0; 3]);
+        assert!(grey.iter().all(|v| *v == 0.5));
+    }
 }

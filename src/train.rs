@@ -174,7 +174,10 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
             .filter(|(_, why)| why.starts_with("multi-frame"))
             .map(|(name, _)| name.clone())
             .collect(),
-        large: large.map(|size| volume.tubelet(0..volume.depth, options.window, size)),
+        large: large.map(|size| match options.vjepa_windows.as_slice() {
+            [] => volume.tubelet(0..volume.depth, options.window, size),
+            windows => volume.tubelet_windows(0..volume.depth, windows, size),
+        }),
     })
 }
 

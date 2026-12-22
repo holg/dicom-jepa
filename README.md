@@ -95,7 +95,8 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
 - The current evaluation is the whole of NSCLC-Radiomics: 336 patients to
   train, 80 held out, intervals from resampling patients.
 - Matching anatomy between held-out patients: 75 mm median error at
-  random initialisation, 42 mm with the variance term, 36 mm with SADL.
+  random initialisation, 42 mm with the variance term, 36 mm with SADL,
+  33 mm with frozen V-JEPA 2.
 - Linear probes for the tumour segmentation, AUROC on the 80 patients:
 
   | | 48 mm clips | Single tokens |
@@ -104,7 +105,7 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   | MiniJepa3D, random init | 0.75 | 0.87 |
   | MiniJepa3D, variance term | 0.80 | 0.88 |
   | MiniJepa3D, SADL | 0.81 | 0.89 |
-  | MiniJepa3D, SADL, three HU windows | 0.80 | 0.91 |
+  | MiniJepa3D, SADL, three HU windows | 0.82 | 0.91 |
   | V-JEPA 2 ViT-L, frozen | 0.85 | 0.96 |
 
 - So: trained MiniJepa3D encoders are clearly better than random
@@ -112,8 +113,9 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   general video model a hundred times their size is well ahead of all of
   them. That is the gap to close.
 - With three HU windows the variance term collapses again (effective rank
-  3.8, no better than random) while SADL holds; three windows help SADL
-  on tokens only.
+  3.8, no better than random) while SADL holds. With one mean and standard
+  deviation per channel, SADL on three windows is the best MiniJepa3D so
+  far.
 - One seed per configuration throughout.
 
 ### SADL, an ablation

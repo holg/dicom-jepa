@@ -287,6 +287,15 @@ fn alignment(patients: &[Vec<(f64, Vec<f32>)>], tolerance: f64, rng: &mut Rng) -
     }
 }
 
+/// What frozen V-JEPA 2 is given as its three colour channels.
+fn vjepa_input(options: &Options) -> String {
+    let name = |w: &crate::volume::Window| format!("{}/{}", w.center, w.width);
+    match options.vjepa_windows.as_slice() {
+        [] => format!("window {} copied to the three colour channels", name(&options.window)),
+        windows => format!("windows {} as the three colour channels", windows.iter().map(name).collect::<Vec<_>>().join(", ")),
+    }
+}
+
 pub fn align_command(mut options: Options) -> Result<(), String> {
     let hold_out = options.hold_out.ok_or("align needs --hold-out K, the patients the encoder did not train on")?;
     if hold_out < 2 {
@@ -326,7 +335,7 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
             let config = model::Config::VIT_L_256;
             let encoder = model::Encoder::load(&mut checkpoint, config, &device)?;
             let folders = patient_folders(&options.study)?;
-            let frame = config.image * config.image;
+            let frame = config.image * config.image * options.vjepa_windows.len().max(1);
             let mut all = Vec::new();
             for patient in &held_out {
                 let name = patient.prepared.label.as_str();
@@ -354,6 +363,7 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     };
     let mut models = vec![("random init", Some(&random)), ("trained", Some(&trained))];
     if vjepa.is_some() {
+        println!("V-JEPA 2    input: {}", vjepa_input(&options));
         models.push(("V-JEPA 2", None));
     }
     for (name, model) in models {
@@ -878,7 +888,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             let trained_tokens = trained.tokens(&patient.prepared.data, &cuts)?;
             let mut vjepa_tokens = Vec::new();
             if let (Some(encoder), Some(data)) = (&vjepa, patient.large.take()) {
-                let frame = large * large;
+                let frame = large * large * options.vjepa_windows.len().max(1);
                 for cut in &cuts {
                     let out = encoder.forward(&data[cut.start * frame..cut.end * frame], c.frames, MEAN, STD, options.head_chunk);
                     // Onto the MiniJepa3D token grid: 2 x 2 tokens in plane become one.
@@ -1013,6 +1023,9 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         c.frames,
         c.frames as f64 * step_mm
     );
+    if vjepa.is_some() {
+        println!("V-JEPA 2    input: {}", vjepa_input(&options));
+    }
     for why in &skipped {
         println!("  skipped   {why}");
     }
