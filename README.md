@@ -96,7 +96,8 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   train, 80 held out, intervals from resampling patients.
 - Matching anatomy between held-out patients: 75 mm median error at
   random initialisation, 42 mm with the variance term, 36 mm with SADL,
-  33 mm with frozen V-JEPA 2.
+  33 mm with frozen V-JEPA 2 (30 mm when it gets three HU windows as
+  colours).
 - Linear probes for the tumour segmentation, AUROC on the 80 patients:
 
   | | 48 mm clips | Single tokens |
@@ -107,6 +108,7 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   | MiniJepa3D, SADL | 0.81 | 0.89 |
   | MiniJepa3D, SADL, three HU windows | 0.82 | 0.91 |
   | V-JEPA 2 ViT-L, frozen | 0.85 | 0.96 |
+  | V-JEPA 2 ViT-L, frozen, three HU windows as colours | 0.87 | 0.96 |
 
 - So: trained MiniJepa3D encoders are clearly better than random
   initialisation, none beats knowing the clip's height, and a frozen

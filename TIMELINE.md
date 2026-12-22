@@ -652,3 +652,33 @@ What this says:
 The variance-term run with three windows (C) was not repeated with
 per-channel statistics, so whether its collapse was partly due to the
 shared statistics is not known.
+
+## 2026-12-22 · Frozen V-JEPA 2 with three HU windows as its colour channels
+
+Commit `ccae3ed` for the code (`--vjepa-windows soft+lung+bone`). No
+training: the same frozen encoder, given soft-tissue, lung and bone
+windows as red, green and blue instead of one window copied three times.
+One run, declared before looking, as a first step towards adapting
+V-JEPA 2 to CT.
+
+| 80 held-out patients | Soft-tissue window copied | Soft, lung, bone as colours |
+|---|---|---|
+| Alignment: median error below lung top | 33 mm | 30 mm |
+| Alignment: within 30 mm | 47.1 % | 50.2 % |
+| Alignment: rank correlation | +0.83 | +0.88 |
+| Clips, all: AUROC | 0.85 [0.82, 0.88] | 0.87 [0.83, 0.89] |
+| Clips, minus height | +0.02 [-0.00, +0.05] | +0.04 [+0.01, +0.06] |
+| Clips over the lungs | 0.77 [0.72, 0.81] | 0.79 [0.74, 0.83] |
+| Clips over the lungs, minus height | +0.05 [+0.00, +0.09] | +0.06 [+0.02, +0.11] |
+| Tokens | 0.96 [0.95, 0.97] | 0.96 [0.94, 0.98] |
+| Tokens, same slab only | 0.96 [0.94, 0.98] | 0.96 [0.93, 0.98] |
+| Tokens, minus position | +0.09 [+0.07, +0.11] | +0.09 [+0.06, +0.11] |
+| Clips from the best 8 token scores | 0.80 [0.76, 0.85] | 0.80 [0.76, 0.84] |
+
+- Three windows help where the whole slab matters: alignment is the best
+  of any encoder so far, and the clip probe is now clearly above height.
+  The gains on the probe are one to two points, inside the intervals;
+  no paired difference between the two inputs was computed.
+- On tokens there is no change. This is the opposite of MiniJepa3D,
+  where three windows helped tokens first.
+- The colour order was fixed in advance and not varied.
