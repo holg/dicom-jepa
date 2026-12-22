@@ -52,6 +52,7 @@ scripts/fetch-weights.sh          # 1.3 GB into tmp/weights/, not committed
 cargo run --release -- volume path/to/study
 cargo run --release -- embed  path/to/study --map tmp/zsim.png
 cargo run --release -- train  path/to/study --steps 300
+cargo run --release -- fetch  nsclc_radiomics --count 100   # see "Public data"
 /usr/bin/time -l target/release/dicom-jepa embed path/to/study   # peak memory on macOS
 ```
 
@@ -116,6 +117,25 @@ neighbours, and train and held-out stacks are the same anatomy.
 No studies and no weights are in this repository. The V-JEPA 2 checkpoint
 is `facebook/vjepa2-vitl-fpc64-256` on Hugging Face, MIT licence, by Meta
 FAIR. Bring your own DICOM; do not commit patient data, anonymised or not.
+
+## Public data
+
+`fetch` downloads series of one collection of the NCI Imaging Data Commons
+(IDC), one per patient, patients in order, into `samples/idc/<collection>/<patient>/<series>/`
+(ignored by git), with a `series.tsv` beside them. It reads the IDC index,
+which it does not download itself:
+
+```sh
+curl -fL --create-dirs -o tmp/idc/idc_index.parquet \
+  https://github.com/ImagingDataCommons/idc-index-data/releases/download/26.0.0/idc_index.parquet
+cargo run --release -- fetch nsclc_radiomics --count 100 --list   # what it would fetch
+cargo run --release -- fetch nsclc_radiomics --count 100
+```
+
+Files come from the public `idc-open-data` bucket over anonymous HTTPS; a
+second run fetches only what is missing. Each collection has its own
+licence, printed before the download: NSCLC-Radiomics is CC BY-NC 3.0
+(non-commercial, cite DOI 10.7937/k9/tcia.2015.pf0m9rei).
 
 ## Licence
 

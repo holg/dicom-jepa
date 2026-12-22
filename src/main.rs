@@ -6,10 +6,15 @@
 //!   encoder and reports shape, latency, memory and how the embeddings
 //!   relate along the scan axis.
 //!
-//! No unsafe code, no network access; weights and studies are local files.
+//! * `dicom-jepa fetch <collection>` downloads series of one collection from
+//!   the NCI Imaging Data Commons.
+//!
+//! No unsafe code. Only `fetch` touches the network; everything else works
+//! on local files.
 
 #![forbid(unsafe_code)]
 
+mod fetch;
 mod mini;
 mod model;
 mod similarity;
@@ -401,7 +406,8 @@ fn main() {
         Some("volume") => parse(&args[1..]).and_then(volume_command),
         Some("embed") => parse(&args[1..]).and_then(embed_command),
         Some("train") => parse(&args[1..]).and_then(train::train_command),
-        _ => Err(USAGE.to_string()),
+        Some("fetch") => fetch::fetch_command(&args[1..]),
+        _ => Err(format!("{USAGE}\n{}", fetch::USAGE.trim_start_matches("usage:\n"))),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
