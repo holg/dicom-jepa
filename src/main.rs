@@ -18,6 +18,7 @@ mod eval;
 mod fetch;
 mod mini;
 mod model;
+mod sadl;
 mod seg;
 mod similarity;
 mod study;
@@ -40,7 +41,8 @@ const USAGE: &str = "usage:
   dicom-jepa embed  <folder | study.zip> [--series N] [--acquisition A] [--frames F] [--stride S] [--clips K]
                     [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
   dicom-jepa train  <folder | study.zip> [--series N] [--acquisition A] [--steps N] [--batch B] [--lr R]
-                    [--momentum M] [--seed S] [--window W] [--map out.png]
+                                        [--momentum M] [--seed S] [--window W] [--map out.png]
+                    [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q]
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors]
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
@@ -81,6 +83,9 @@ struct Options {
     mini: Option<String>,
     /// V-JEPA 2 weights, to include that encoder in `probe`.
     vjepa: Option<String>,
+    /// Weight of the SADL penalty in `train`; 0 leaves it out.
+    sadl_weight: f32,
+    sadl: sadl::SadlConfig,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -104,6 +109,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         save: None,
         mini: None,
         vjepa: None,
+        sadl_weight: 0.0,
+        sadl: sadl::SadlConfig::DEFAULT,
     };
     let mut i = 0;
     while i < args.len() {
@@ -143,6 +150,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--save" => out.save = Some(value.clone()),
             "--mini" => out.mini = Some(value.clone()),
             "--vjepa" => out.vjepa = Some(value.clone()),
+            "--sadl-weight" => out.sadl_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--sadl-weight needs a number, 0 or more")?,
+            "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
+            "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,
+            "--sadl-target-q" => out.sadl.target_q = Some(value.parse().ok().filter(|v: &f64| *v > 0.0 && *v <= 1.0).ok_or("--sadl-target-q needs a number in 0..=1, above 0")?),
             "--window" => {
                 out.window = Window::parse(value)
                     .ok_or("bad --window: soft, lung, bone or center,width")?

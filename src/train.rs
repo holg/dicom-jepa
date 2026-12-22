@@ -400,13 +400,29 @@ pub fn train_command(options: Options) -> Result<(), String> {
         };
         let (visible, hidden) = (index(visible), index(hidden));
 
+        let log = step % log_every == 0 || step + 1 == options.steps;
         let full = target.forward(patches.clone(), pos.clone(), None, c.heads).detach();
-        let wanted = normalise_tokens(full.clone()).select(1, hidden.clone());
+        let normed = normalise_tokens(full.clone());
+        let wanted = normed.clone().select(1, hidden.clone());
         let context = model.encoder.forward(patches, pos.clone(), Some(visible.clone()), c.heads);
+        // SADL: H is the context encoder's output, Z the normalised targets.
+        // With weight 0 it is only measured, on the steps that are logged,
+        // and stays out of the graph.
+        let sadl = if options.sadl_weight > 0.0 {
+            Some(crate::sadl::sadl(context.clone(), normed.clone().select(1, visible.clone()), normed, &options.sadl)?)
+        } else if log {
+            Some(crate::sadl::sadl(context.clone().detach(), normed.clone().select(1, visible.clone()), normed, &options.sadl)?)
+        } else {
+            None
+        };
         let predicted = model
             .predictor
             .forward(context, pos_predictor.clone(), visible, hidden, c.heads);
-        let loss = (predicted - wanted).abs().mean();
+        let task = (predicted - wanted).abs().mean();
+        let loss = match &sadl {
+            Some(s) if options.sadl_weight > 0.0 => task.clone() + s.loss.clone() * options.sadl_weight,
+            _ => task.clone(),
+        };
 
         let progress = step as f64 / options.steps as f64;
         let lr = if step < warmup {
@@ -414,9 +430,8 @@ pub fn train_command(options: Options) -> Result<(), String> {
         } else {
             options.lr * (0.1 + 0.9 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()))
         };
-        let log = step % log_every == 0 || step + 1 == options.steps;
         if log {
-            last_loss = scalar(loss.clone())?;
+            last_loss = scalar(task.clone())?;
             first_loss.get_or_insert(last_loss);
             // Collapse monitor: spread of the target embeddings over the
             // batch, per dimension. It must stay well away from zero.
@@ -428,6 +443,18 @@ pub fn train_command(options: Options) -> Result<(), String> {
                 "step {step:>5}  loss {last_loss:.4}  target spread {spread:.4}  lr {lr:.2e}  {:.1} s",
                 started.elapsed().as_secs_f64()
             );
+            if let Some(s) = &sadl {
+                println!(
+                    "            sadl {:.5}  demand q {:.4}  supply k {:.4} (excitation {:.4}, transmission {:.4})  encoder: {:.1} % of energy varies, effective rank {:.1}",
+                    scalar(s.loss.clone())?,
+                    s.demand_q,
+                    s.supply_k,
+                    s.k_exc,
+                    s.k_tr,
+                    100.0 * s.centred_energy,
+                    s.effective_rank
+                );
+            }
             if !last_loss.is_finite() {
                 return Err("the loss is not finite".into());
             }
@@ -496,6 +523,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
             ("seed", options.seed.to_string()),
             ("trained_on", format!("{} stack(s), {starts} start positions, from {}", training.len(), options.study)),
             ("final_loss", last_loss.to_string()),
+            ("sadl_weight", options.sadl_weight.to_string()),
         ];
         crate::mini::save_encoder(&target, &saved, &notes, path)?;
         println!("saved       target encoder to {path}");

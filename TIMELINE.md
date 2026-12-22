@@ -275,3 +275,114 @@ Not done from the list this entry answers:
   the numbers stay comparable with the entries above.
 - The lung anchor is a threshold on air-like area, not a segmentation,
   and has not been checked against one.
+
+## 2026-12-22 · SADL as an ablation: the baseline encoder was close to one direction
+
+`train --sadl-weight` adds the Supply And Demand Loss of Sun et al.
+(arXiv:2611.21596) to the context encoder. With weight 0 nothing changes
+in training, but the same quantities are measured on the logged steps,
+and that measurement is the first finding of this entry.
+
+What this is and is not. The paper pairs SADL with a demand regulariser
+on the endpoint (SIGReg and others) and reads part of the demand from it.
+MiniJepa3D has no such regulariser, so that part (`q_reg`) is 1 and the
+demand is the excitation of the targets to the power 0.5. This run
+therefore tests SADL's push on the supply side alone, together with the
+moving-average target and the L1 loss. It is a minimal adaptation, not a
+reproduction of the paper's setup. The other choices (the normalised
+target tokens as `Z`, tokens as rows, how the log-determinants are
+differentiated) are in the documentation of `src/sadl.rs`.
+
+**The baseline, measured.** Effective rank is the participation ratio of
+the covariance of the context encoder's output over the tokens of a
+batch, between 1 and 192. "Varies" is the share of that output's energy
+that differs between tokens, the rest being a vector all tokens share.
+
+| 300 steps | Weight 0 | Weight 0.01 |
+|---|---|---|
+| Effective rank, start | 7.2 | 7.2 |
+| Effective rank, step 100 / 200 / 299 | 1.5 / 1.8 / 1.5 | 12.4 / 18.5 / 18.3 |
+| Energy that varies, step 299 | 27 % | 83 % |
+| Supply k, step 299 | 0.09 | 0.52 |
+| Target spread, step 299 | 0.56 | 0.85 |
+| Task loss, step 299 | 0.31 | 0.61 |
+| Held-out variance across positions | 0.011 | 0.116 |
+| Steps per second | 3.6 | 3.3 |
+
+Without the penalty the encoder's output falls to an effective rank of
+about 1.5 within 100 steps and stays there. The "target spread" monitor
+that every earlier entry reports did not show this: it never went near
+zero. The task losses of the two columns are not comparable, because the
+targets are different: richer targets are harder to predict.
+
+A numerical failure on the way: the first weight-0 run aborted at step
+220 because one matrix of the transmission term stopped being positive
+definite in f32, exactly when the encoder was that close to one
+direction. That matrix is now formed in f64 on the CPU.
+
+**3,000 steps at weight 0.01** (the paper's default, chosen before the
+run and not changed after it; seed 1; `nsclc-3000-sadl`). 912 s, against
+815 to 885 s for the baseline runs.
+
+| | start | step 1000 | step 2000 | step 2999 |
+|---|---|---|---|---|
+| Task loss | 0.92 | 0.53 | 0.37 | 0.45 |
+| Target spread | 0.58 | 0.94 | 0.92 | 0.91 |
+| Demand q | 0.52 | 0.74 | 0.77 | 0.78 |
+| Supply k | 0.19 | 0.48 | 0.61 | 0.56 |
+| Energy that varies | 23 % | 87 % | 96 % | 91 % |
+| Effective rank | 7.2 | 18.9 | 40.0 | 30.8 |
+
+The effective rank rises to about 30 by step 1,200 and then moves between
+28 and 40 without settling. Supply never reaches demand, so the penalty
+is active to the end; the binding term is always the excitation, the
+transmission stays above 0.9.
+
+**The same evaluation as the baseline encoder**, same 16 held-out
+patients, same protocol, no V-JEPA 2 this time. Random init is the same
+in both columns by construction.
+
+| | Random init | Baseline, trained | SADL 0.01, trained |
+|---|---|---|---|
+| Held-out variance across positions | 0.004 | 0.046 | 0.110 |
+| Alignment: median error, relative height | 20.0 % | 17.9 % | 10.0 % |
+| Alignment: median error below lung top | 81 mm | 72 mm | 42 mm |
+| Alignment: rank correlation | +0.23 | +0.30 | +0.67 |
+| Clips, all: AUROC | 0.68 [0.58, 0.78] | 0.67 [0.54, 0.79] | 0.80 [0.74, 0.86] |
+| Clips over the lungs: AUROC | 0.57 [0.43, 0.71] | 0.57 [0.40, 0.72] | 0.72 [0.61, 0.81] |
+| Tokens: AUROC | 0.87 [0.82, 0.90] | 0.89 [0.83, 0.92] | 0.89 [0.84, 0.92] |
+| Tokens, same slab only | 0.90 [0.81, 0.93] | 0.92 [0.82, 0.95] | 0.91 [0.83, 0.95] |
+| Clips from the best 8 token scores | 0.54 [0.42, 0.63] | 0.49 [0.35, 0.63] | 0.65 [0.52, 0.76] |
+
+Differences on the same resamples of patients, SADL encoder:
+
+- Clips, trained minus random init: +0.12 [+0.04, +0.20]. For the
+  baseline encoder this was -0.01 [-0.18, +0.16].
+- Clips over the lungs, trained minus random init: +0.15 [+0.02, +0.28].
+- Clips, trained minus height: +0.03 [-0.05, +0.12].
+- Tokens, trained minus random init: +0.01 [-0.01, +0.04].
+
+What this says:
+
+- For the first time a trained MiniJepa3D is separable from its random
+  initialisation on a tumour probe: the clip-level difference has an
+  interval that excludes zero, on all clips and on clips over the lungs.
+- Cross-patient alignment roughly halves its error (42 mm against 72 mm)
+  and the rank correlation more than doubles.
+- It still does not beat height on clips by a margin the 16 patients can
+  resolve: 0.80 against 0.77, interval of the difference across zero.
+- The token probe did not move. Whatever SADL added, it is not visible in
+  a linear read-out of single tokens for this label.
+
+What limits it:
+
+- One seed, one weight, one run. The paper's claim is about collapse
+  rates over ten seeds; nothing here speaks to that.
+- The weight was not tuned, and must not be tuned on these 16 patients.
+- The comparison is with a baseline whose encoder had collapsed to about
+  one direction. That SADL beats it says the baseline was broken as much
+  as that SADL is good; a baseline repaired by other means (a variance
+  term, a different target normalisation, a longer warm-up) is the fair
+  comparison and has not been run.
+- Effective rank here is measured over tokens of a batch, which are not
+  independent samples, and it had not settled by the end of the run.

@@ -89,19 +89,42 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   peak, on an Apple M2 Max.
 - MiniJepa3D, 3.1 M parameters, 3,000 steps on 80 NSCLC-Radiomics patients:
   about 14 minutes; the loss falls from 0.92 to 0.19 without collapse.
-- Evaluated on 16 held-out patients, that encoder is a little better than
-  its random initialisation at matching anatomy between patients (median
-  error 72 mm against 81 mm, measured from the top of the lungs) and not
-  distinguishable from it on any tumour probe.
-- Linear probes for the tumour segmentation, with the penalty chosen by
-  patient-grouped cross-validation and intervals from resampling
-  patients: on 48 mm clips nothing beats knowing the clip's height in the
-  scan (AUROC 0.77; MiniJepa3D 0.67, frozen V-JEPA 2 0.72). On single
-  tokens the embeddings add a little to position (0.84): 0.89 for
-  MiniJepa3D, 0.90 for V-JEPA 2, and only the latter's gain is outside
-  its interval.
-- With 16 held-out patients the intervals are about 0.2 wide. Most of the
-  differences that matter are smaller than that.
+- That baseline encoder turned out to be close to collapse: the context
+  encoder's output has an effective rank of about 1.5 out of 192. On 16
+  held-out patients it is not distinguishable from its random
+  initialisation on any tumour probe.
+- With the SADL penalty at weight 0.01 (one run, one seed, weight not
+  tuned) the effective rank is about 30, cross-patient alignment error
+  falls from 72 mm to 42 mm, and the clip-level tumour probe rises from
+  0.67 to 0.80 AUROC, the first trained encoder here that is separable
+  from random initialisation (+0.12, interval +0.04 to +0.20).
+- It still does not clearly beat a baseline that only knows the clip's
+  height in the scan (0.77), and the token-level probe did not move
+  (0.89). Frozen V-JEPA 2 scores 0.72 on clips and 0.90 on tokens.
+- With 16 held-out patients the intervals are about 0.2 wide for clips.
+  Most of the differences that matter are smaller than that.
+
+### SADL, an ablation
+
+`train --sadl-weight L` adds the Supply And Demand Loss of Sun et al.
+([arXiv:2611.21596](https://arxiv.org/abs/2611.21596)) to the context
+encoder: a one-sided penalty that is active only while the encoder's
+representation has less capacity than the targets demand. It adds no
+parameters and nothing at inference; saved encoders have the same format
+and work with `align` and `probe` unchanged. The default weight is 0,
+which trains exactly as before and only reports the same quantities
+(demand, supply, effective rank) in the log.
+
+It is an ablation against the moving-average and L1 baseline, not the
+paper's setup: there is no demand regulariser here, so only the supply
+side of the method is tested. `--sadl-eps`, `--sadl-alpha` and
+`--sadl-target-q` (a fixed demand) are the other switches; the math and
+every deviation from the reference code are in `src/sadl.rs`.
+
+```sh
+cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3000 \
+    --sadl-weight 0.01 --save tmp/runs/enc-sadl.safetensors
+```
 
 ## What is not verified
 
