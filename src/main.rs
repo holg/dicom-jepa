@@ -56,8 +56,8 @@ const USAGE: &str = "usage:
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
   dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
                     [--scores dir/token-scores.tsv]
-                    diagnostic pictures: the scan, the windows, the hidden block, what each encoder tells apart,
-                    and which slab of B and C each encoder matches to a slab of A
+                    diagnostic pictures: the scan, the windows, the hidden block, each encoder's spectrum,
+                    what it finds similar to one token, and which slab of B and C it matches to a slab of A
   W is soft, lung, bone or center,width in HU";
 
 fn device() -> (Device, &'static str) {
