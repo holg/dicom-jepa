@@ -1,10 +1,21 @@
 #!/bin/sh
-# Download the V-JEPA 2 ViT-L checkpoint (1.3 GB, MIT licence, Meta FAIR)
-# into tmp/weights/. Nothing here is committed.
+# Download the checkpoints of the large encoders into tmp/weights/. Nothing
+# here is committed.
+#   fetch-weights.sh        V-JEPA 2 ViT-L (1.3 GB, MIT licence, Meta FAIR)
+#   fetch-weights.sh 2.1    V-JEPA 2.1 ViT-L, distilled from ViT-G (1.3 GB):
+#                           Meta's weights in a safetensors conversion by
+#                           apiantonio on Hugging Face; the port is checked
+#                           against Meta's own code and checkpoint (see
+#                           fixtures/vjepa2.1-vitl-384.reference.txt)
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p tmp/weights
-out=tmp/weights/vjepa2-vitl-fpc64-256.safetensors
-[ -f "$out" ] || curl -fL -o "$out" \
-    https://huggingface.co/facebook/vjepa2-vitl-fpc64-256/resolve/main/model.safetensors
+case "${1:-2}" in
+    2) out=tmp/weights/vjepa2-vitl-fpc64-256.safetensors
+       url=https://huggingface.co/facebook/vjepa2-vitl-fpc64-256/resolve/main/model.safetensors ;;
+    2.1) out=tmp/weights/vjepa2.1-vitl-384.safetensors
+       url=https://huggingface.co/apiantonio/vjepa2.1-vit-large-384/resolve/main/model.safetensors ;;
+    *) echo "usage: fetch-weights.sh [2|2.1]" >&2; exit 2 ;;
+esac
+[ -f "$out" ] || curl -fL -o "$out" "$url"
 ls -l "$out"

@@ -708,3 +708,36 @@ re-tuned) and without. 2,400 clips are about 7 % of one pass over the
 start positions: this is a light adaptation, chosen by what one machine
 does in under four hours per run. The comparison is frozen V-JEPA 2 with
 the same three windows: alignment 30 mm, clips 0.87, tokens 0.96.
+
+## 2026-12-22 · V-JEPA 2.1 encoder ported and checked; frozen runs set up
+
+No result on held-out patients yet.
+
+V-JEPA 2.1 (Meta, arXiv:2603.14482) trains with a loss on the visible
+tokens as well as the hidden ones and supervises several depths, with the
+stated aim of cleaner per-token features. Both tests here read per-token
+or per-slab features, so it is the natural next frozen encoder.
+
+- The ViT-L encoder is the V-JEPA 2 one with three differences, all now
+  in `src/model.rs` and chosen by the names in the checkpoint: an
+  embedding added to every patch of a video, the last of four norms in
+  place of the final norm, and a rotary table that repeats each frequency
+  per pair and stretches rows and columns onto a 16 x 16 grid.
+- Checked against Meta's own model code and checkpoint
+  (`vjepa2_1_vitl_dist_vitG_384.pt`, `ema_encoder`) on the synthetic clip:
+  relative error 4e-6 at 16 x 256 x 256 and 3e-6 at 8 x 384 x 384 over all
+  values, smallest cosine between matching tokens 0.999999999. The Rust
+  port reads a safetensors conversion of the same weights from Hugging
+  Face, so the conversion is checked with it.
+- Things to keep in mind when reading the numbers that follow. This ViT-L
+  is distilled from ViT-G, not trained on its own. It was trained at 384
+  pixels; here it runs at 256, as V-JEPA 2 does, so that tokens cover the
+  same tissue and the cost is the same. Its predictor predicts the
+  teacher's 1,664-wide tokens, so `adapt` as built for V-JEPA 2 (the
+  model's own target encoder) does not carry over unchanged.
+
+Set before the runs: frozen, the same 80 held-out patients, the same
+alignment check and probe, once with the soft-tissue window copied to
+three channels and once with the three HU windows as colours. The
+comparison is frozen V-JEPA 2: 33 mm, clips 0.85, tokens 0.96 with one
+window; 30 mm, clips 0.87, tokens 0.96 with three.

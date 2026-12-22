@@ -185,6 +185,11 @@ No result yet: see the timeline.
   same way (relative error 3e-6 on 256 predicted tokens). Folding adapters
   into the weights is checked against applying them beside the weights.
   Other clip lengths are not covered.
+- The V-JEPA 2.1 encoder (ViT-L, `scripts/fetch-weights.sh 2.1`) is read by
+  the same code and checked against Meta's own model code and checkpoint:
+  relative error 4e-6 at 16 x 256 x 256 and 3e-6 at 8 x 384 x 384
+  ([fixture](fixtures/vjepa2.1-vitl-384.reference.txt)). Its predictor is
+  not ported. `--vjepa` takes either checkpoint.
 - Preprocessing differs from the video pipeline on purpose: the full field
   of view is resized to 256 x 256 (the reference resizes to 292 and
   centre-crops), and one grey channel is copied to three.

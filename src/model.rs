@@ -161,15 +161,22 @@ impl Layer {
 pub struct Encoder {
     pub config: Config,
     patch: Linear,
+    /// V-JEPA 2.1 only: what is added to every embedded patch of a video.
+    modality: Option<Tensor<2>>,
     layers: Vec<Layer>,
     norm: LayerNorm,
     device: Device,
 }
 
 impl Encoder {
+    /// Reads a V-JEPA 2 encoder, or a V-JEPA 2.1 one: the same blocks, with
+    /// an embedding added to every patch of a video, the last of four norms
+    /// in place of the final one, and a different rotary table (see
+    /// [`rotary_tables`]). Which it is shows in the names of the tensors.
     pub fn load(ck: &mut Checkpoint, config: Config, device: &Device) -> Result<Encoder, String> {
         let c = config;
         let h = c.hidden;
+        let v21 = ck.entries.contains_key("encoder.norms_block.3.weight");
         // Conv3d weight [out, channels, tubelet, patch, patch]: flattening the
         // last four axes gives the row a flattened patch is multiplied with.
         let name = "encoder.embeddings.patch_embeddings.proj";
@@ -190,13 +197,23 @@ impl Encoder {
         for i in 0..c.layers {
             layers.push(Layer::load(ck, &format!("encoder.layer.{i}"), h, h * c.mlp_ratio, c.eps, device)?);
         }
+        let modality = match v21 {
+            true => Some(Tensor::from_data(TensorData::new(ck.read("encoder.embeddings.video_mod_embed", &[1, 1, h])?, [1, h]), device)),
+            false => None,
+        };
         Ok(Encoder {
             config,
             patch,
+            modality,
             layers,
-            norm: LayerNorm::load(ck, "encoder.layernorm", h, c.eps, device)?,
+            norm: LayerNorm::load(ck, if v21 { "encoder.norms_block.3" } else { "encoder.layernorm" }, h, c.eps, device)?,
             device: device.clone(),
         })
+    }
+
+    /// Which model the weights are.
+    pub fn family(&self) -> &'static str {
+        if self.modality.is_some() { "V-JEPA 2.1" } else { "V-JEPA 2" }
     }
 
     /// Encode one clip. `clip` is `frames * image * image` values in `0..=1`,
@@ -217,10 +234,14 @@ impl Encoder {
     pub fn embed(&self, clip: &[f32], frames: usize, mean: [f32; 3], std: [f32; 3]) -> Tensor<2> {
         let c = self.config;
         let patches = patchify(clip, frames, &c, mean, std);
-        self.patch.forward(Tensor::from_data(
+        let x = self.patch.forward(Tensor::from_data(
             TensorData::new(patches, [c.tokens(frames), c.patch_len()]),
             &self.device,
-        ))
+        ));
+        match &self.modality {
+            Some(m) => x + m.clone(),
+            None => x,
+        }
     }
 
     /// The transformer blocks and the final norm on embedded patches; `ids`
@@ -229,7 +250,7 @@ impl Encoder {
     /// holds adapters for the last blocks, in order.
     pub fn blocks(&self, mut x: Tensor<2>, ids: &[usize], head_chunk: usize, lora: &[Lora]) -> Tensor<2> {
         let c = self.config;
-        let (cos, sin) = rotary_tables(ids, c.grid(), c.hidden / c.heads, &self.device);
+        let (cos, sin) = rotary_tables(ids, c.grid(), c.hidden / c.heads, self.modality.is_some().then_some(256 / c.patch), &self.device);
         for (i, layer) in self.layers.iter().enumerate() {
             x = layer.forward(x, c.heads, &cos, &sin, head_chunk, adapter(lora, i, self.layers.len()));
         }
@@ -343,7 +364,7 @@ impl Predictor {
         };
         let sorted: Vec<usize> = order.iter().map(|i| ids[*i]).collect();
         let mut x = x.select(0, index(&order));
-        let (cos, sin) = rotary_tables(&sorted, self.grid, width / self.heads, &self.device);
+        let (cos, sin) = rotary_tables(&sorted, self.grid, width / self.heads, None, &self.device);
         for (i, layer) in self.layers.iter().enumerate() {
             x = layer.forward(x, self.heads, &cos, &sin, head_chunk, adapter(lora, i, self.layers.len()));
         }
@@ -383,20 +404,26 @@ pub fn patchify(clip: &[f32], frames: usize, c: &Config, mean: [f32; 3], std: [f
 /// head]`. A third of the head dimensions (rounded down to even) rotate with
 /// the frame-pair index, a third with the row, a third with the column; the
 /// remainder is left alone (cos 1, sin 0). Within each third the frequency
-/// table is laid out twice end to end, as the reference does, rather than
-/// repeated per pair.
-fn rotary_tables(ids: &[usize], g: usize, head: usize, device: &Device) -> (Tensor<3>, Tensor<3>) {
+/// table is laid out twice end to end, as the V-JEPA 2 reference does, rather
+/// than repeated per pair.
+///
+/// V-JEPA 2.1 (`pretrained` is the grid it counts rows and columns in, 16)
+/// repeats each frequency per pair, and stretches the rows and columns of a
+/// grid of another size onto that one; frame pairs are counted as they are.
+fn rotary_tables(ids: &[usize], g: usize, head: usize, pretrained: Option<usize>, device: &Device) -> (Tensor<3>, Tensor<3>) {
     let axis = 2 * ((head / 3) / 2);
     let half = axis / 2;
     let tokens = ids.len();
     let mut cos = vec![1f32; tokens * head];
     let mut sin = vec![0f32; tokens * head];
     for (row, id) in ids.iter().enumerate() {
-        let positions = [id / (g * g), id % (g * g) / g, id % g];
+        let stretch = pretrained.map_or(1.0, |p| (p - 1) as f32 / (g - 1) as f32);
+        let positions = [(id / (g * g)) as f32, (id % (g * g) / g) as f32 * stretch, (id % g) as f32 * stretch];
         for (a, pos) in positions.iter().enumerate() {
             for j in 0..axis {
-                let omega = 1.0 / 10000f32.powf((j % half) as f32 / half as f32);
-                let angle = *pos as f32 * omega;
+                let k = if pretrained.is_some() { j / 2 } else { j % half };
+                let omega = 1.0 / 10000f32.powf(k as f32 / half as f32);
+                let angle = *pos * omega;
                 cos[row * head + a * axis + j] = angle.cos();
                 sin[row * head + a * axis + j] = angle.sin();
             }
@@ -433,13 +460,13 @@ mod reference_tests {
     /// Compare `values` (rows of `width`) with the fixture's lines: `all`
     /// holds mean, standard deviation and norm, `row` the first values of
     /// one row. Returns the largest difference over the row values.
-    fn compare(values: &[f32], width: usize, all: &str, row: &str, expected: usize) -> f64 {
+    fn compare(fixture: &str, values: &[f32], width: usize, all: &str, row: &str, expected: usize) -> f64 {
         let n = values.len() as f64;
         let mean = values.iter().map(|v| *v as f64).sum::<f64>() / n;
         let squares = values.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
         let ours = [mean, (squares / n - mean * mean).sqrt(), squares.sqrt()];
         let (mut worst, mut seen) = (0f64, 0);
-        for line in include_str!("../fixtures/vjepa2-vitl-fpc64-256.reference.txt").lines() {
+        for line in fixture.lines() {
             let mut words = line.split_whitespace();
             match words.next() {
                 Some(word) if word == all => {
@@ -485,7 +512,7 @@ mod reference_tests {
         assert_eq!(out.dims(), [2048, config.hidden]);
         let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
         dump(&values, "DICOM_JEPA_DUMP");
-        assert!(compare(&values, config.hidden, "all", "token", 3 + 64) < TOLERANCE);
+        assert!(compare(V2, &values, config.hidden, "all", "token", 3 + 64) < TOLERANCE);
     }
 
     /// The predictor on the encoder's tokens, with the masks of the fixture.
@@ -509,10 +536,31 @@ mod reference_tests {
         assert_eq!(out.dims(), [256, config.hidden]);
         let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
         dump(&values, "DICOM_JEPA_DUMP_PREDICTOR");
-        assert!(compare(&values, config.hidden, "predicted", "prediction", 3 + 56) < TOLERANCE);
+        assert!(compare(V2, &values, config.hidden, "predicted", "prediction", 3 + 56) < TOLERANCE);
     }
 
     const TOLERANCE: f64 = 1e-3;
+    const V2: &str = include_str!("../fixtures/vjepa2-vitl-fpc64-256.reference.txt");
+    const V21: &str = include_str!("../fixtures/vjepa2.1-vitl-384.reference.txt");
+
+    /// The V-JEPA 2.1 encoder against Meta's own code, at the 256 pixels the
+    /// rest of this crate uses and at its native 384, where the rotary table
+    /// is stretched.
+    #[test]
+    #[ignore = "needs tmp/weights/vjepa2.1-vitl-384.safetensors (scripts/fetch-weights.sh)"]
+    fn v21_encoder_matches_the_reference_implementation() {
+        let (device, _) = crate::device();
+        let path = std::env::var("DICOM_JEPA_VJEPA21").unwrap_or("tmp/weights/vjepa2.1-vitl-384.safetensors".into());
+        for (frames, image, all, row) in [(16, 256, "all256", "token256"), (8, 384, "all384", "token384")] {
+            let config = Config { image, ..Config::VIT_L_256 };
+            let encoder = Encoder::load(&mut Checkpoint::open(&path).unwrap(), config, &device).unwrap();
+            let out = encoder.forward(&clip(frames, image), frames, crate::MEAN, crate::STD, 2);
+            assert_eq!(out.dims(), [config.tokens(frames), config.hidden]);
+            let values: Vec<f32> = out.into_data().try_to_vec().unwrap();
+            dump(&values, &format!("DICOM_JEPA_DUMP_{image}"));
+            assert!(compare(V21, &values, config.hidden, all, row, 3 + 64) < TOLERANCE);
+        }
+    }
 
     /// Adapters applied beside the weights and folded into them give the
     /// same tokens, and differ from the plain encoder.

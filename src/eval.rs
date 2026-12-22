@@ -353,7 +353,9 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     );
     // Frozen V-JEPA 2 on the same clips, from the soft-tissue window at its
     // own image size; one embedding per clip, the mean of its tokens.
-    let vjepa: Option<Vec<Vec<Vec<f32>>>> = match vjepa_encoder(&mut options, &device)? {
+    let encoder = vjepa_encoder(&mut options, &device)?;
+    let family = encoder.as_ref().map_or("V-JEPA 2", |e| e.family());
+    let vjepa: Option<Vec<Vec<Vec<f32>>>> = match encoder {
         Some(encoder) => {
             let config = encoder.config;
             let folders = patient_folders(&options.study)?;
@@ -373,7 +375,7 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
                     let out = encoder.forward(&data[cut.start * frame..cut.end * frame], c.frames, MEAN, STD, options.head_chunk);
                     let values: Vec<f32> = out.mean_dim(0).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?;
                     if values.iter().any(|v| !v.is_finite()) {
-                        return Err("V-JEPA 2 produced NaN or infinite values".into());
+                        return Err(format!("{family} produced NaN or infinite values"));
                     }
                     embeddings.push(values);
                 }
@@ -385,8 +387,8 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     };
     let mut models = vec![("random init", Some(&random)), ("trained", Some(&trained))];
     if vjepa.is_some() {
-        println!("V-JEPA 2    input: {}", vjepa_input(&options));
-        models.push(("V-JEPA 2", None));
+        println!("{family:<11} input: {}", vjepa_input(&options));
+        models.push((family, None));
     }
     for (name, model) in models {
         let (mut by_height, mut by_apex) = (Vec::new(), Vec::new());
@@ -855,7 +857,12 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 return Err("V-JEPA 2 tokens do not pool onto the MiniJepa3D token grid".into());
             }
     }
-    let vjepa_name = if options.vjepa_lora.is_some() { "V-JEPA 2 ViT-L, adapted" } else { "V-JEPA 2 ViT-L, frozen" };
+    let vjepa_name = match (vjepa.as_ref().map(|e| e.family()), options.vjepa_lora.is_some()) {
+        (Some("V-JEPA 2.1"), true) => "V-JEPA 2.1 ViT-L, adapted",
+        (Some("V-JEPA 2.1"), false) => "V-JEPA 2.1 ViT-L, frozen",
+        (_, true) => "V-JEPA 2 ViT-L, adapted",
+        (_, false) => "V-JEPA 2 ViT-L, frozen",
+    };
     let large = model::Config::VIT_L_256.image;
     let wide = model::Config::VIT_L_256.hidden;
     let stride = options.stride.unwrap_or(8);
@@ -1044,8 +1051,8 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         c.frames,
         c.frames as f64 * step_mm
     );
-    if vjepa.is_some() {
-        println!("V-JEPA 2    input: {}", vjepa_input(&options));
+    if let Some(e) = &vjepa {
+        println!("{:<11} input: {}", e.family(), vjepa_input(&options));
     }
     for why in &skipped {
         println!("  skipped   {why}");

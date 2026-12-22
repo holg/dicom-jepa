@@ -445,7 +445,8 @@ fn embed_command(options: Options) -> Result<(), String> {
     let encoder = Encoder::load(&mut checkpoint, config, &device)?;
     device.sync().map_err(|e| format!("{e:?}"))?;
     println!(
-        "encoder     V-JEPA 2 ViT-L/16, {} layers, on {backend}; weights loaded in {:.1} s",
+        "encoder     {} ViT-L/16, {} layers, on {backend}; weights loaded in {:.1} s",
+        encoder.family(),
         config.layers,
         started.elapsed().as_secs_f64()
     );
