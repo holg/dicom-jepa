@@ -415,14 +415,19 @@ pub fn train_command(options: Options) -> Result<(), String> {
         } else {
             None
         };
+        // The variance term, the other repair for a collapsing encoder.
+        let variance = (options.var_weight > 0.0).then(|| crate::mini::variance_penalty(context.clone()));
         let predicted = model
             .predictor
             .forward(context, pos_predictor.clone(), visible, hidden, c.heads);
         let task = (predicted - wanted).abs().mean();
-        let loss = match &sadl {
+        let mut loss = match &sadl {
             Some(s) if options.sadl_weight > 0.0 => task.clone() + s.loss.clone() * options.sadl_weight,
             _ => task.clone(),
         };
+        if let Some(v) = &variance {
+            loss = loss + v.clone() * options.var_weight;
+        }
 
         let progress = step as f64 / options.steps as f64;
         let lr = if step < warmup {
@@ -454,6 +459,9 @@ pub fn train_command(options: Options) -> Result<(), String> {
                     100.0 * s.centred_energy,
                     s.effective_rank
                 );
+            }
+            if let Some(v) = &variance {
+                println!("            variance term {:.5}", scalar(v.clone())?);
             }
             if !last_loss.is_finite() {
                 return Err("the loss is not finite".into());
@@ -524,6 +532,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
             ("trained_on", format!("{} stack(s), {starts} start positions, from {}", training.len(), options.study)),
             ("final_loss", last_loss.to_string()),
             ("sadl_weight", options.sadl_weight.to_string()),
+            ("var_weight", options.var_weight.to_string()),
         ];
         crate::mini::save_encoder(&target, &saved, &notes, path)?;
         println!("saved       target encoder to {path}");

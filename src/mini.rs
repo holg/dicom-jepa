@@ -263,6 +263,23 @@ pub fn normalise_tokens(x: Tensor<3>) -> Tensor<3> {
     centred / (variance + 1e-6).sqrt()
 }
 
+/// The variance term of VICReg (Bardes et al., 2022) on encoder tokens:
+/// over the rows of `h` (`[batch, tokens, width]`, every token a row), each
+/// dimension should have a standard deviation of at least 1.
+///
+/// `mean over dimensions of max(0, 1 - sqrt(Var + 1e-4))`
+///
+/// It is zero once every dimension varies enough and says nothing about
+/// whether the dimensions vary together: the covariance term of VICReg is
+/// not included.
+pub fn variance_penalty(h: Tensor<3>) -> Tensor<1> {
+    let [batch, tokens, width] = h.dims();
+    let rows = h.reshape([batch * tokens, width]);
+    let centred = rows.clone() - rows.mean_dim(0);
+    let std = (centred.powi_scalar(2).mean_dim(0) + 1e-4).sqrt();
+    (std.neg() + 1.0).clamp_min(0.0).mean()
+}
+
 /// Every float parameter of a module, flattened, in visiting order.
 struct Collect(Vec<Tensor<1>>);
 
@@ -441,6 +458,37 @@ impl Rng {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+#[cfg(test)]
+mod variance_tests {
+    use super::*;
+
+    fn value(t: Tensor<1>) -> f32 {
+        t.into_data().try_to_vec::<f32>().unwrap()[0]
+    }
+
+    #[test]
+    fn zero_when_every_dimension_varies_and_positive_when_rows_agree() {
+        let (plain, _) = crate::device();
+        let device = plain.autodiff();
+        // Two dimensions, values -2 and 2 in both: standard deviation 2.
+        let wide = Tensor::<3>::from_data(TensorData::new(vec![-2f32, 2.0, 2.0, -2.0, -2.0, -2.0, 2.0, 2.0], [2, 2, 2]), &device);
+        assert_eq!(value(variance_penalty(wide)), 0.0);
+        // All rows equal: standard deviation sqrt(1e-4), penalty 0.99.
+        let flat = Tensor::<3>::from_data(TensorData::new(vec![3f32, -1.0, 3.0, -1.0, 3.0, -1.0, 3.0, -1.0], [2, 2, 2]), &device).require_grad();
+        let penalty = variance_penalty(flat.clone());
+        assert!((value(penalty.clone()) - 0.99).abs() < 1e-5);
+        // Half the rows moved apart in one dimension: that one is repaired.
+        let half = Tensor::<3>::from_data(TensorData::new(vec![4f32, -1.0, 2.0, -1.0, 4.0, -1.0, 2.0, -1.0], [2, 2, 2]), &device).require_grad();
+        let penalty = variance_penalty(half.clone());
+        assert!((value(penalty.clone()) - 0.495).abs() < 1e-4);
+        let grads = penalty.backward();
+        let g: Vec<f32> = half.grad(&grads).expect("a gradient").into_data().try_to_vec().unwrap();
+        // The dimension that already varies enough gets none; the flat one
+        // has no direction to move in at exactly equal rows.
+        assert!(g.iter().all(|v| v.is_finite()));
     }
 }
 

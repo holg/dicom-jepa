@@ -42,7 +42,7 @@ const USAGE: &str = "usage:
                     [--window W] [--weights file.safetensors] [--head-chunk H] [--map out.png]
   dicom-jepa train  <folder | study.zip> [--series N] [--acquisition A] [--steps N] [--batch B] [--lr R]
                                         [--momentum M] [--seed S] [--window W] [--map out.png]
-                    [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q]
+                    [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q] [--var-weight V]
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors]
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
@@ -86,6 +86,8 @@ struct Options {
     /// Weight of the SADL penalty in `train`; 0 leaves it out.
     sadl_weight: f32,
     sadl: sadl::SadlConfig,
+    /// Weight of the variance term in `train`; 0 leaves it out.
+    var_weight: f32,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -111,6 +113,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         vjepa: None,
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
+        var_weight: 0.0,
     };
     let mut i = 0;
     while i < args.len() {
@@ -150,6 +153,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--save" => out.save = Some(value.clone()),
             "--mini" => out.mini = Some(value.clone()),
             "--vjepa" => out.vjepa = Some(value.clone()),
+            "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--sadl-weight" => out.sadl_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--sadl-weight needs a number, 0 or more")?,
             "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
             "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,

@@ -98,9 +98,14 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   falls from 72 mm to 42 mm, and the clip-level tumour probe rises from
   0.67 to 0.80 AUROC, the first trained encoder here that is separable
   from random initialisation (+0.12, interval +0.04 to +0.20).
-- It still does not clearly beat a baseline that only knows the clip's
-  height in the scan (0.77), and the token-level probe did not move
-  (0.89). Frozen V-JEPA 2 scores 0.72 on clips and 0.90 on tokens.
+- A plain variance term (`--var-weight 1`, the fair comparison) recovers
+  most of that at no extra cost: 45 mm and 0.77, with an effective rank of
+  only about 7. SADL is ahead of it on every clip and alignment number,
+  but the probe intervals of the two overlap almost entirely.
+- Neither repaired encoder clearly beats a baseline that only knows the
+  clip's height in the scan (0.77), and the token-level probe barely
+  moves (0.89 to 0.90). Frozen V-JEPA 2 scores 0.72 on clips and 0.90 on
+  tokens.
 - With 16 held-out patients the intervals are about 0.2 wide for clips.
   Most of the differences that matter are smaller than that.
 
@@ -120,6 +125,9 @@ paper's setup: there is no demand regulariser here, so only the supply
 side of the method is tested. `--sadl-eps`, `--sadl-alpha` and
 `--sadl-target-q` (a fixed demand) are the other switches; the math and
 every deviation from the reference code are in `src/sadl.rs`.
+
+`train --var-weight V` is the simpler repair to compare it with: the
+variance term of VICReg on the same tokens, without the covariance term.
 
 ```sh
 cargo run --release -- train samples/idc/nsclc_radiomics --hold-out 16 --steps 3000 \

@@ -386,3 +386,77 @@ What limits it:
   comparison and has not been run.
 - Effective rank here is measured over tokens of a batch, which are not
   independent samples, and it had not settled by the end of the run.
+
+## 2026-12-22 · The fair comparison: a baseline repaired with a variance term
+
+The SADL entry ended on an open point: it beat a baseline whose encoder
+had collapsed, which says little about SADL against a simpler repair.
+This is that repair. `train --var-weight V` adds the variance term of
+VICReg (Bardes et al., 2022) to the context encoder's tokens: each of the
+192 dimensions should have a standard deviation of at least 1 over the
+tokens of a batch, `mean(max(0, 1 - sqrt(Var + 1e-4)))`. No covariance
+term. Weight 1.0, the ratio VICReg uses between its prediction and
+variance terms, chosen before the run and not changed after it. Same 80 /
+16 patients, 3,000 steps, seed 1 (`nsclc-3000-var`); 837 s, the same
+speed as the baseline.
+
+| | start | step 1000 | step 2000 | step 2999 |
+|---|---|---|---|---|
+| Task loss | 0.92 | 0.23 | 0.19 | 0.25 |
+| Variance term | 0.54 | 0.00005 | 0.00006 | 0.00000 |
+| Target spread | 0.58 | 1.07 | 1.07 | 1.06 |
+| Energy that varies | 23 % | 99 % | 99 % | 97 % |
+| Effective rank | 7.2 | 6.1 | 7.6 | 6.8 |
+
+The variance term is satisfied within the first thousand steps and
+removes the shared vector: almost all of the encoder's energy now varies
+between tokens. It does not raise the rank. The effective rank stays
+between 5.6 and 7.9 for the whole run, where SADL reached about 30 and
+the unrepaired baseline fell to 1.5. By SADL's own measure the supply is
+0.22, well under the demand of 0.50.
+
+The three encoders, same evaluation, same 16 held-out patients:
+
+| | Baseline | Variance term | SADL 0.01 |
+|---|---|---|---|
+| Effective rank at the end | about 1.5 (300-step run) | 6.8 | 30.8 |
+| Held-out variance across positions | 0.046 | 0.036 | 0.110 |
+| Alignment: median error below lung top | 72 mm | 45 mm | 42 mm |
+| Alignment: rank correlation | +0.30 | +0.53 | +0.67 |
+| Clips, all: AUROC | 0.67 [0.54, 0.79] | 0.77 [0.69, 0.84] | 0.80 [0.74, 0.86] |
+| Clips over the lungs: AUROC | 0.57 [0.40, 0.72] | 0.68 [0.55, 0.79] | 0.72 [0.61, 0.81] |
+| Tokens: AUROC | 0.89 [0.83, 0.92] | 0.90 [0.85, 0.92] | 0.89 [0.84, 0.92] |
+| Tokens, same slab only | 0.92 [0.82, 0.95] | 0.93 [0.85, 0.96] | 0.91 [0.83, 0.95] |
+| Clips from the best 8 token scores | 0.49 [0.35, 0.63] | 0.56 [0.41, 0.70] | 0.65 [0.52, 0.76] |
+| Clips, trained minus random init | -0.01 [-0.18, +0.16] | +0.09 [+0.01, +0.17] | +0.12 [+0.04, +0.20] |
+| Clips, trained minus height | -0.10 [-0.18, -0.03] | +0.00 [-0.08, +0.10] | +0.03 [-0.05, +0.12] |
+| Tokens, trained minus random init | +0.01 [-0.02, +0.04] | +0.02 [+0.01, +0.04] | +0.01 [-0.01, +0.04] |
+
+(The baseline's effective rank was only measured in the 300-step run;
+its 3,000-step run predates the measurement.)
+
+What this says:
+
+- Most of what the SADL entry reported was the repair of the collapse,
+  not SADL in particular. One hinge on the variance, with no matrices and
+  no extra cost, recovers most of it: alignment error 45 mm against
+  SADL's 42 mm, clip probe 0.77 against 0.80, and it too is separable
+  from random initialisation on clips.
+- SADL is ahead of the variance term on every clip and alignment number,
+  clearly so only on the rank correlation of the alignment (+0.67 against
+  +0.53). The probe intervals of the two overlap almost entirely. The two
+  were not compared on the same resamples, so there is no interval for
+  their difference.
+- On tokens the variance term is the only one of the three whose gain
+  over random initialisation has an interval that excludes zero, by a
+  small margin.
+- A sixfold difference in effective rank (6.8 against 30.8) shows up as a
+  small difference in these evaluations. Either the extra directions SADL
+  opens are not what these probes read, or 16 patients cannot show it.
+- Neither repaired encoder beats height on clips.
+
+What limits it: one seed and one untuned weight for each method; the
+paper's claims about SADL concern collapse rates over many seeds and a
+setup with a demand regulariser, neither of which is tested here; and
+the comparison between the two repairs rests on overlapping intervals
+from 16 patients.
