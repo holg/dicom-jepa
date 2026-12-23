@@ -1328,7 +1328,12 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         .collect();
     let tumour_of = |places: &[usize]| -> Vec<u32> { places.iter().map(|p| tokens_test.meta.tumour[first[*p]]).collect() };
     let ids: Vec<usize> = (0..judged.len()).collect();
-    let mean_of = |values: &[f64], rows: &[usize]| rows.iter().map(|i| values[*i]).sum::<f64>() / rows.len().max(1) as f64;
+    // A patient without a brick at least 5 % full has no average precision
+    // and is left out of that mean.
+    let mean_of = |values: &[f64], rows: &[usize]| {
+        let finite: Vec<f64> = rows.iter().map(|i| values[*i]).filter(|v| v.is_finite()).collect();
+        finite.iter().sum::<f64>() / finite.len().max(1) as f64
+    };
     let summary = |values: &[f64]| -> String {
         let (lo, hi) = interval(&bootstrap(&ids, 1000, seed, &|rows| mean_of(values, rows)));
         format!("{:.3} [{lo:.2}, {hi:.2}]", mean_of(values, &ids))
