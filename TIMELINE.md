@@ -791,3 +791,40 @@ Both runs as set above, 80 held-out patients, three HU windows.
   the last eight blocks is a light adaptation, about 7 % of one pass. It
   does not show that adapting V-JEPA 2 to CT cannot help; it shows that
   this much does not.
+
+## 2026-12-23 · Frozen V-JEPA 2.1: a little ahead on tokens, not on slabs
+
+Both runs as set above: frozen, 80 held-out patients, 16 x 256 x 256
+clips. V-JEPA 2 columns are the earlier runs, repeated for comparison.
+
+| 80 held-out patients | V-JEPA 2, one window | V-JEPA 2, three | V-JEPA 2.1, one window | V-JEPA 2.1, three |
+|---|---|---|---|---|
+| Alignment: median error below lung top | 33 mm | 30 mm | 30 mm | 30 mm |
+| Alignment: within 30 mm | 47.1 % | 50.2 % | 52.1 % | 50.2 % |
+| Alignment: rank correlation | +0.83 | +0.88 | +0.85 | +0.82 |
+| Clips, all: AUROC | 0.852 [0.82, 0.88] | 0.865 [0.83, 0.89] | 0.844 [0.81, 0.88] | 0.851 [0.82, 0.88] |
+| Clips, minus height | +0.02 [-0.00, +0.05] | +0.04 [+0.01, +0.06] | +0.02 [-0.01, +0.04] | +0.02 [-0.00, +0.05] |
+| Clips over the lungs | 0.772 [0.72, 0.81] | 0.785 [0.74, 0.83] | 0.766 [0.72, 0.81] | 0.769 [0.72, 0.81] |
+| Clips over the lungs, minus height | +0.05 [+0.00, +0.09] | +0.06 [+0.02, +0.11] | +0.04 [+0.00, +0.08] | +0.05 [+0.00, +0.09] |
+| Tokens | 0.963 [0.95, 0.97] | 0.961 [0.94, 0.98] | 0.974 [0.96, 0.98] | 0.975 [0.96, 0.99] |
+| Tokens, same slab only | 0.964 [0.94, 0.98] | 0.962 [0.93, 0.98] | 0.978 [0.96, 0.99] | 0.978 [0.96, 0.99] |
+| Tokens, minus position | +0.09 [+0.07, +0.11] | +0.09 [+0.06, +0.11] | +0.10 [+0.08, +0.12] | +0.10 [+0.08, +0.12] |
+| Clips from the best 8 token scores | 0.80 [0.76, 0.85] | 0.80 [0.76, 0.84] | 0.82 [0.78, 0.87] | 0.82 [0.78, 0.86] |
+
+- On single tokens V-JEPA 2.1 is about one point ahead with either
+  input (0.974 and 0.975 against 0.963 and 0.961), and two points ahead
+  when a slab is scored from its best tokens. That is the direction its
+  training was meant to push. The intervals overlap and no paired
+  difference between the two encoders was computed, so this is a
+  consistent small lead, not an established one.
+- On whole slabs it is level or slightly behind: the clip probe is one
+  to two points lower, and with one window it no longer clears height.
+- Three windows as colours, which helped V-JEPA 2 on alignment and
+  slabs, do not help V-JEPA 2.1: the rank correlation falls from +0.85
+  to +0.82 and the probes do not move. The median alignment error is
+  30 mm in three of the four columns because the errors come in
+  multiples of the 3 mm slice spacing; the share within 30 mm and the rank
+  correlation are the finer measures.
+- Limits, as noted before the runs: this ViT-L is distilled from ViT-G
+  and was trained at 384 pixels but run here at 256. Whether its lead on
+  tokens grows at its own resolution was not tested.
