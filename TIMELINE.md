@@ -963,3 +963,34 @@ follow.
   one HU range instead of chosen windows.
 - The caveat written before the run stands: these patients may have been
   among CT-FM's unlabelled pretraining scans.
+
+## 2026-12-23 · Fine bricks: the probe on the large encoders' own 16 x 16 grid
+
+No result on held-out patients yet.
+
+The first reading of the brick Dice (MiniJepa3D only, run E): the ceiling
+is 0.29 [0.25, 0.32], position alone reaches 0.03 and MiniJepa3D 0.03.
+Bricks of 6 x 60 x 60 mm cannot trace these tumours whatever scores them.
+So, as written above, a finer grid:
+
+- With a large encoder, `probe` now also builds a second table of fine
+  bricks: 2 slices x 32 x 32 pixels, about 6 x 30 x 30 mm, a quarter of a
+  token. V-JEPA 2 and 2.1 give one token per fine brick; until now four
+  were averaged into one. CT-FM is pooled onto the same grid. MiniJepa3D
+  has no finer tokens and is not in this table.
+- The columns are position, position with mean and spread of HU, and the
+  large encoder. Everything else is as for tokens: positive at 5 % full,
+  bricks in the air left out, 150 bricks per class and training patient,
+  the same probe, the same Dice, ceiling and average precision.
+- The token rows of the large encoders are now the mean of their four
+  fine bricks computed after the encoder instead of inside it: the same
+  numbers up to rounding.
+- Checked on 14 training patients (ten to fit, four to score, none of
+  the 80 held out): it runs, and the ceiling rises from 0.37 to 0.58 on
+  those four.
+
+Set before the runs: the three runs named above, now with the fine
+table: frozen V-JEPA 2 with three windows, frozen V-JEPA 2.1 with three
+windows, frozen CT-FM, each beside run E. The runs with tokens only were
+stopped for these; one had finished (V-JEPA 2) and its numbers were not
+read before this was written. Nothing is chosen on held-out patients.

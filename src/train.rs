@@ -108,6 +108,25 @@ pub(crate) struct Patient {
     /// slice: `depth * GRID * GRID * 2` values. Empty if the grid does not
     /// divide the image.
     pub coarse: Vec<f32>,
+    /// The same per block of a `FINE x FINE` grid.
+    pub fine: Vec<f32>,
+}
+
+/// Blocks per image side of [`Patient::fine`].
+pub(crate) const FINE: usize = 16;
+
+/// Mean and mean square of each block of a `grid x grid` grid over one
+/// slice: `grid * grid * 2` values.
+fn block_stats(slice: &[f32], rows: usize, cols: usize, grid: usize) -> Vec<f32> {
+    let (bh, bw) = (rows / grid, cols / grid);
+    let mut sums = vec![[0f64; 2]; grid * grid];
+    for (i, v) in slice.iter().enumerate() {
+        let block = &mut sums[(i / cols) / bh * grid + (i % cols) / bw];
+        block[0] += *v as f64;
+        block[1] += (*v as f64) * (*v as f64);
+    }
+    let n = (bh * bw) as f64;
+    sums.iter().flat_map(|s| [(s[0] / n) as f32, (s[1] / n) as f32]).collect()
 }
 
 /// Blocks per image side of [`Patient::coarse`].
@@ -140,25 +159,20 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
     let pixel_area = g.spacing.map(|(row, col)| row * col).ok_or("no pixel spacing")?;
     let mut lung_area = Vec::with_capacity(volume.depth);
     let mut coarse = Vec::new();
-    let blocks = volume.rows % GRID == 0 && volume.cols % GRID == 0;
-    let (bh, bw) = (volume.rows / GRID, volume.cols / GRID);
+    let mut fine = Vec::new();
+    let blocks = volume.rows % FINE == 0 && volume.cols % FINE == 0;
     for z in 0..volume.depth {
         let slice = volume.slice(z);
         lung_area.push(slice.iter().filter(|v| **v > -950.0 && **v < -500.0).count() as f32 * pixel_area);
         if blocks {
-            let mut sums = [[0f64; 2]; GRID * GRID];
-            for (i, v) in slice.iter().enumerate() {
-                let block = &mut sums[(i / volume.cols) / bh * GRID + (i % volume.cols) / bw];
-                block[0] += *v as f64;
-                block[1] += (*v as f64) * (*v as f64);
-            }
-            let n = (bh * bw) as f64;
-            coarse.extend(sums.iter().flat_map(|s| [(s[0] / n) as f32, (s[1] / n) as f32]));
+            coarse.extend(block_stats(slice, volume.rows, volume.cols, GRID));
+            fine.extend(block_stats(slice, volume.rows, volume.cols, FINE));
         }
     }
     Ok(Patient {
         lung_area,
         coarse,
+        fine,
         prepared: Prepared {
             label: name,
             depth: volume.depth,

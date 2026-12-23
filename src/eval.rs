@@ -17,7 +17,7 @@
 
 use crate::mini::{load_encoder, patchify, positions, Encoder, MiniConfig, Rng};
 use crate::model;
-use crate::train::{corpus_patients, load_patient, patient_folders, split, Patient, GRID};
+use crate::train::{corpus_patients, load_patient, patient_folders, split, Patient, FINE, GRID};
 use crate::volume::tubelets;
 use crate::{device, weights, Options, MEAN, STD};
 use burn::module::Module;
@@ -329,31 +329,22 @@ impl Big {
         }
     }
 
-    /// One row per MiniJepa3D token (`layers * GRID * GRID`, tubelets of
-    /// `frames / layers` slices) of one clip. `head_first` says the clip's
-    /// slices run from the head down, which CT-FM is given reversed.
+    /// One row per brick of one clip on the fine grid (`layers * FINE *
+    /// FINE`, bricks of `frames / layers` slices): V-JEPA's own tokens, or
+    /// CT-FM pooled onto them. `head_first` says the clip's slices run
+    /// from the head down, which CT-FM is given reversed.
     fn tokens(&self, data: &[f32], frames: usize, layers: usize, head_chunk: usize, head_first: bool) -> Result<Vec<f32>, String> {
         let values = match self {
             Big::Vjepa(encoder) => {
-                let wide = encoder.config.hidden;
-                // 2 x 2 tokens in plane become one.
-                encoder
-                    .forward(data, frames, MEAN, STD, head_chunk)
-                    .reshape([layers, GRID, 2, GRID, 2, wide])
-                    .mean_dim(4)
-                    .mean_dim(2)
-                    .reshape([layers * GRID * GRID, wide])
-                    .into_data()
-                    .try_to_vec()
-                    .map_err(|e| format!("{e:?}"))?
+                encoder.forward(data, frames, MEAN, STD, head_chunk).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?
             }
             Big::CtFm(encoder) => {
                 let side = self.image();
-                let per_layer = GRID * GRID * crate::ctfm::WIDE;
+                let per_layer = FINE * FINE * crate::ctfm::WIDE;
                 let reversed = |rows: &[f32], size: usize| -> Vec<f32> { rows.chunks_exact(size).rev().flatten().copied().collect() };
                 match head_first {
-                    true => reversed(&encoder.bricks(&reversed(data, side * side), [frames, side, side], frames / layers, GRID)?, per_layer),
-                    false => encoder.bricks(data, [frames, side, side], frames / layers, GRID)?,
+                    true => reversed(&encoder.bricks(&reversed(data, side * side), [frames, side, side], frames / layers, FINE)?, per_layer),
+                    false => encoder.bricks(data, [frames, side, side], frames / layers, FINE)?,
                 }
             }
         };
@@ -362,6 +353,21 @@ impl Big {
             false => Err(format!("{} produced NaN or infinite values", self.family())),
         }
     }
+}
+
+/// Rows on the fine grid (`layers * FINE * FINE` of `width`) averaged onto
+/// the MiniJepa3D token grid: 2 x 2 bricks in plane become one token.
+fn halved(rows: &[f32], width: usize) -> Vec<f32> {
+    let layers = rows.len() / (FINE * FINE * width);
+    let mut out = vec![0f32; layers * GRID * GRID * width];
+    for (brick, row) in rows.chunks_exact(width).enumerate() {
+        let (layer, r, c) = (brick / (FINE * FINE), brick / FINE % FINE, brick % FINE);
+        let to = ((layer * GRID + r / 2) * GRID + c / 2) * width;
+        for (sum, value) in out[to..to + width].iter_mut().zip(row) {
+            *sum += value / 4.0;
+        }
+    }
+    out
 }
 
 /// Whether the stack's slices run from the head towards the feet.
@@ -467,7 +473,7 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
                 for cut in tubelets(patient.prepared.depth, c.frames, stride) {
                     let rows =
                         encoder.tokens(&data[cut.start * frame..cut.end * frame], c.frames, c.grid().0, options.head_chunk, head_first)?;
-                    let mean = pooled(&rows, c.tokens(), encoder.wide()).remove(0);
+                    let mean = pooled(&rows, rows.len() / encoder.wide(), encoder.wide()).remove(0);
                     embeddings.push(mean[columns.clone()].to_vec());
                 }
                 all.push(embeddings);
@@ -786,19 +792,19 @@ fn auroc_within(scores: &[f64], labels: &[bool], group: &[usize], rows: &[usize]
     }
 }
 
-/// Voxels of tumour per `GRID x GRID` block of every slice of the stack
-/// (`depth * GRID * GRID` counts) and the voxels one block holds.
-fn tumour_blocks(patient: &Patient) -> Result<(Vec<u32>, usize), String> {
+/// Voxels of tumour per block of a `grid x grid` grid of every slice of the
+/// stack (`depth * grid * grid` counts) and the voxels one block holds.
+fn tumour_blocks(patient: &Patient, grid: usize) -> Result<(Vec<u32>, usize), String> {
     let mut last = "no segmentation file in the folder".to_string();
     for path in &patient.multi_frame {
-        let seg = match crate::seg::read(path, GRID) {
+        let seg = match crate::seg::read(path, grid) {
             Ok(seg) => seg,
             Err(why) => {
                 last = why;
                 continue;
             }
         };
-        if (seg.rows, seg.cols) != patient.grid || seg.rows % GRID != 0 || seg.cols % GRID != 0 {
+        if (seg.rows, seg.cols) != patient.grid || seg.rows % grid != 0 || seg.cols % grid != 0 {
             last = format!("segmentation is {} x {}, the stack is not", seg.cols, seg.rows);
             continue;
         }
@@ -818,7 +824,7 @@ fn tumour_blocks(patient: &Patient) -> Result<(Vec<u32>, usize), String> {
             );
             continue;
         }
-        let mut blocks = vec![0u32; patient.z.len() * GRID * GRID];
+        let mut blocks = vec![0u32; patient.z.len() * grid * grid];
         let (mut frames, mut unmatched) = (0, 0);
         for frame in seg.frames.iter().filter(|f| wanted.contains(&f.segment) && f.voxels > 0) {
             frames += 1;
@@ -831,7 +837,7 @@ fn tumour_blocks(patient: &Patient) -> Result<(Vec<u32>, usize), String> {
                 .filter(|(_, slice)| (*slice - z).abs() <= 0.5 * patient.step + 0.01);
             match nearest {
                 Some((index, _)) => {
-                    for (total, part) in blocks[index * GRID * GRID..].iter_mut().zip(&frame.blocks) {
+                    for (total, part) in blocks[index * grid * grid..].iter_mut().zip(&frame.blocks) {
                         *total += part;
                     }
                 }
@@ -846,7 +852,7 @@ fn tumour_blocks(patient: &Patient) -> Result<(Vec<u32>, usize), String> {
             last = format!("{unmatched} of {frames} tumour frames lie on no slice of the stack");
             continue;
         }
-        return Ok((blocks, seg.rows / GRID * (seg.cols / GRID)));
+        return Ok((blocks, seg.rows / grid * (seg.cols / grid)));
     }
     Err(last)
 }
@@ -988,6 +994,110 @@ fn print_scores(
     fits
 }
 
+/// The tumour's volume from the scores of a token probe: Dice per held-out
+/// patient against the best whole bricks can do, and average precision.
+/// `fits` holds, per feature set, the probe and its score for every row of
+/// `test`.
+#[allow(clippy::too_many_arguments)]
+fn volume_report(
+    title: &str,
+    names: &[String],
+    train: &Table,
+    test: &Table,
+    fits: &[(Fit, Vec<f64>)],
+    brick_voxels: usize,
+    patients: &[String],
+    path: Option<String>,
+    seed: u64,
+) -> Result<(), String> {
+    // The tumour's volume from brick scores. A brick scored in two
+    // overlapping clips counts once, with the mean of its scores.
+    let mut index: BTreeMap<(usize, [usize; 3]), usize> = BTreeMap::new();
+    let mut place_rows: Vec<Vec<usize>> = Vec::new();
+    for row in 0..test.meta.label.len() {
+        let key = (test.meta.patient[row], test.meta.place[row]);
+        let at = *index.entry(key).or_insert(place_rows.len());
+        if at == place_rows.len() {
+            place_rows.push(Vec::new());
+        }
+        place_rows[at].push(row);
+    }
+    let first: Vec<usize> = place_rows.iter().map(|rows| rows[0]).collect();
+    let mut by_patient: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (place, row) in first.iter().enumerate() {
+        by_patient.entry(test.meta.patient[*row]).or_default().push(place);
+    }
+    // Patients whose scored bricks hold tumour.
+    let judged: Vec<(usize, Vec<usize>)> = by_patient
+        .into_iter()
+        .filter(|(_, places)| places.iter().any(|p| test.meta.tumour[first[*p]] > 0))
+        .collect();
+    let tumour_of = |places: &[usize]| -> Vec<u32> { places.iter().map(|p| test.meta.tumour[first[*p]]).collect() };
+    let ids: Vec<usize> = (0..judged.len()).collect();
+    // A patient without a brick at least 5 % full has no average precision
+    // and is left out of that mean.
+    let mean_of = |values: &[f64], rows: &[usize]| {
+        let finite: Vec<f64> = rows.iter().map(|i| values[*i]).filter(|v| v.is_finite()).collect();
+        finite.iter().sum::<f64>() / finite.len().max(1) as f64
+    };
+    let summary = |values: &[f64]| -> String {
+        let (lo, hi) = interval(&bootstrap(&ids, 1000, seed, &|rows| mean_of(values, rows)));
+        format!("{:.3} [{lo:.2}, {hi:.2}]", mean_of(values, &ids))
+    };
+    let ceilings: Vec<f64> = judged.iter().map(|(_, places)| dice_ceiling(&tumour_of(places), brick_voxels)).collect();
+    println!("{title}, in clips that overlap the lungs: the tumour's volume from brick scores (held out, {} patients with tumour)", judged.len());
+    println!("  a brick is called tumour above the score that gives the best Dice on the training patients' sampled bricks;");
+    println!("  Dice counts voxels: a called brick counts whole, {brick_voxels} voxels. Mean over patients.");
+    println!("  ceiling: the best Dice any choice of whole bricks can reach: {}", summary(&ceilings));
+    println!("  {:<34}{:>10}   {:<24}{}", "features", "threshold", "Dice", "average precision");
+    let mut columns: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+    for (set, (name, (model, scores))) in names.iter().zip(fits).enumerate() {
+        let kept: Vec<usize> = (0..train.meta.label.len()).filter(|i| !train.meta.ignore[*i]).collect();
+        let train_scores: Vec<f64> = kept.iter().map(|i| model.score(train.features[set].row(*i))).collect();
+        let train_tumour: Vec<u32> = kept.iter().map(|i| train.meta.tumour[*i]).collect();
+        let train_weight: Vec<f32> = kept.iter().map(|i| train.meta.weight[*i]).collect();
+        let threshold = dice_threshold(&train_scores, &train_tumour, &train_weight, brick_voxels);
+        let (mut dices, mut precisions) = (Vec::new(), Vec::new());
+        for (_, places) in &judged {
+            let score: Vec<f64> = places.iter().map(|p| place_rows[*p].iter().map(|r| scores[*r]).sum::<f64>() / place_rows[*p].len() as f64).collect();
+            let tumour = tumour_of(places);
+            let called: Vec<usize> = (0..places.len()).filter(|i| score[*i] >= threshold).collect();
+            let hit: u64 = called.iter().map(|i| tumour[*i] as u64).sum();
+            let all: u64 = tumour.iter().map(|t| *t as u64).sum();
+            dices.push(2.0 * hit as f64 / ((called.len() * brick_voxels) as f64 + all as f64).max(f64::MIN_POSITIVE));
+            let judged_places: Vec<usize> = (0..places.len()).filter(|i| !test.meta.ignore[first[places[*i]]]).collect();
+            let s: Vec<f64> = judged_places.iter().map(|i| score[*i]).collect();
+            let l: Vec<bool> = judged_places.iter().map(|i| test.meta.label[first[places[*i]]]).collect();
+            precisions.push(average_precision(&s, &l));
+        }
+        println!("  {name:<34}{threshold:>10.2}   {:<24}{}", summary(&dices), summary(&precisions));
+        columns.push((dices, precisions));
+    }
+    for set in 1..columns.len() {
+        let d: Vec<f64> = columns[set].0.iter().zip(&columns[0].0).map(|(a, b)| a - b).collect();
+        let p: Vec<f64> = columns[set].1.iter().zip(&columns[0].1).map(|(a, b)| a - b).collect();
+        println!("  {} minus {}: Dice {}, average precision {}", names[set], names[0], summary(&d), summary(&p));
+    }
+    // For comparing two runs patient by patient.
+    if let Some(path) = path {
+        if let Some(folder) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{path}: {e}"))?;
+        }
+        let heads: Vec<String> = names.iter().flat_map(|n| [format!("Dice: {n}"), format!("AP: {n}")]).collect();
+        let mut text = format!("patient\tceiling\t{}\n", heads.join("\t"));
+        for (at, (patient, _)) in judged.iter().enumerate() {
+            text.push_str(&format!("{}\t{:.4}", patients[*patient], ceilings[at]));
+            for (dices, precisions) in &columns {
+                text.push_str(&format!("\t{:.4}\t{:.4}", dices[at], precisions[at]));
+            }
+            text.push('\n');
+        }
+        std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
+        println!("  per patient: {path}");
+    }
+    Ok(())
+}
+
 pub fn probe_command(mut options: Options) -> Result<(), String> {
     let hold_out = options.hold_out.ok_or("probe needs --hold-out K, the patients the encoder did not train on")?;
     let (device, backend) = device();
@@ -1037,6 +1147,12 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     }
     let mut clips = [Table::new(&clip_widths), Table::new(&clip_widths)];
     let mut tokens = [Table::new(&token_widths), Table::new(&token_widths)];
+    // With a large encoder: bricks of a quarter of the token, on its own
+    // grid, for position, HU and that encoder.
+    let fine_names: Vec<String> = ["position", "position, mean and spread of HU", vjepa_name].map(String::from).to_vec();
+    let mut fine = [Table::new(&[6, 8, wide]), Table::new(&[6, 8, wide])];
+    let mut fine_rng = Rng(seed.max(1) ^ 0xF17E_6A1D);
+    let mut fine_voxels = 0usize;
     let mut skipped = Vec::new();
     let mut rng = Rng(seed.max(1) ^ 0x70CE_4A11);
     let (mut clip_count, mut slab_count) = (0usize, 0usize);
@@ -1051,7 +1167,14 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         let side = if training_names.contains(name) { 0 } else { 1 };
         let result = (|| -> Result<(), String> {
             let mut patient = load_patient(folder, &options, &c, vjepa.as_ref().map(|_| large))?;
-            let (blocks, block_voxels) = tumour_blocks(&patient)?;
+            let (blocks, block_voxels) = tumour_blocks(&patient, GRID)?;
+            let fine_blocks = match &vjepa {
+                Some(_) => Some(tumour_blocks(&patient, FINE)?),
+                None => None,
+            };
+            let per_fine = FINE * FINE;
+            // Clip, clip id, slab, brick in the clip, positive, grazed, voxels of tumour.
+            let mut fine_listed: Vec<(usize, usize, usize, usize, bool, bool, u32)> = Vec::new();
             if patient.coarse.is_empty() {
                 return Err("the image does not divide into the token grid".into());
             }
@@ -1064,11 +1187,14 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             let random_tokens = random.tokens(&patient.prepared.data, &cuts)?;
             let trained_tokens = trained.tokens(&patient.prepared.data, &cuts)?;
             let mut vjepa_tokens = Vec::new();
+            let mut vjepa_fine = Vec::new();
             if let (Some(encoder), Some(data)) = (&vjepa, patient.large.take()) {
                 let frame = large * large * options.vjepa_windows.len().max(1);
                 let head_first = head_first(&patient);
                 for cut in &cuts {
-                    vjepa_tokens.extend(encoder.tokens(&data[cut.start * frame..cut.end * frame], c.frames, gd, options.head_chunk, head_first)?);
+                    let rows = encoder.tokens(&data[cut.start * frame..cut.end * frame], c.frames, gd, options.head_chunk, head_first)?;
+                    vjepa_tokens.extend(halved(&rows, wide));
+                    vjepa_fine.extend(rows);
                 }
             }
             let count = c.tokens();
@@ -1128,6 +1254,26 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                         }
                     }
                 }
+                if let Some((fine_blocks, voxels)) = &fine_blocks {
+                    for d in 0..gd {
+                        for cell in 0..per_fine {
+                            let (mut tumour, mut mean) = (0u32, 0f32);
+                            for kt in 0..c.tubelet {
+                                let slice = cut.start + d * c.tubelet + kt;
+                                tumour += fine_blocks[slice * per_fine + cell];
+                                mean += patient.fine[(slice * per_fine + cell) * 2] / c.tubelet as f32;
+                            }
+                            if mean <= BODY_HU {
+                                continue;
+                            }
+                            let filled = tumour as f64 / (voxels * c.tubelet) as f64;
+                            let (positive, ignore) = (filled >= POSITIVE_SHARE, tumour > 0 && filled < POSITIVE_SHARE);
+                            if side == 1 || !ignore {
+                                fine_listed.push((index, clip_id, slab_count + d, d * per_fine + cell, positive, ignore, tumour));
+                            }
+                        }
+                    }
+                }
                 slab_count += gd;
             }
 
@@ -1181,6 +1327,53 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 if vjepa.is_some() {
                     table.features[4].data.extend_from_slice(&vjepa_tokens[at * wide..(at + 1) * wide]);
                 }
+            }
+
+            // The same for the fine bricks.
+            if let Some((_, voxels)) = &fine_blocks {
+                let mut stands_for = [1f32; 2];
+                if side == 0 {
+                    let mut sample = Vec::new();
+                    for class in [false, true] {
+                        let mut rows: Vec<_> = fine_listed.iter().copied().filter(|t| t.4 == class).collect();
+                        stands_for[class as usize] = rows.len() as f32 / rows.len().clamp(1, TOKENS_PER_CLASS) as f32;
+                        for k in 0..rows.len().min(TOKENS_PER_CLASS) {
+                            let other = k + fine_rng.below(rows.len() - k);
+                            rows.swap(k, other);
+                            sample.push(rows[k]);
+                        }
+                    }
+                    fine_listed = sample;
+                }
+                let table = &mut fine[side];
+                for (index, clip_id, slab, brick, positive, ignore, tumour) in fine_listed {
+                    let cut = &cuts[index];
+                    let d = brick / per_fine;
+                    let (row, col) = (brick % per_fine / FINE, brick % FINE);
+                    let (mut mean, mut square) = (0f32, 0f32);
+                    for kt in 0..c.tubelet {
+                        let at = ((cut.start + d * c.tubelet + kt) * per_fine + brick % per_fine) * 2;
+                        mean += patient.fine[at] / c.tubelet as f32;
+                        square += patient.fine[at + 1] / c.tubelet as f32;
+                    }
+                    let spread = (square - mean * mean).max(0.0).sqrt();
+                    let th = ((cut.start + d * c.tubelet) as f32 + c.tubelet as f32 / 2.0) / depth as f32;
+                    let (r, w) = ((row as f32 + 0.5) / FINE as f32, (col as f32 + 0.5) / FINE as f32);
+                    table.meta.label.push(positive);
+                    table.meta.patient.push(id);
+                    table.meta.group.push(slab);
+                    table.meta.clip.push(clip_id);
+                    table.meta.thorax.push(true);
+                    table.meta.ignore.push(ignore);
+                    table.meta.place.push([cut.start + d * c.tubelet, row, col]);
+                    table.meta.tumour.push(tumour);
+                    table.meta.weight.push(stands_for[positive as usize]);
+                    table.features[0].data.extend([th, th * th, r, r * r, w, w * w]);
+                    table.features[1].data.extend([th, th * th, r, r * r, w, w * w, mean / 1000.0, spread / 1000.0]);
+                    let at = index * gd * per_fine + brick;
+                    table.features[2].data.extend_from_slice(&vjepa_fine[at * wide..(at + 1) * wide]);
+                }
+                fine_voxels = voxels * c.tubelet;
             }
             Ok(())
         })();
@@ -1304,90 +1497,8 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         println!("scores      {lines} held-out tokens of {} written to {path}", options.patients.join(", "));
     }
 
-    // The tumour's volume from brick scores. A brick scored in two
-    // overlapping clips counts once, with the mean of its scores.
-    let mut index: BTreeMap<(usize, [usize; 3]), usize> = BTreeMap::new();
-    let mut place_rows: Vec<Vec<usize>> = Vec::new();
-    for row in 0..tokens_test.meta.label.len() {
-        let key = (tokens_test.meta.patient[row], tokens_test.meta.place[row]);
-        let at = *index.entry(key).or_insert(place_rows.len());
-        if at == place_rows.len() {
-            place_rows.push(Vec::new());
-        }
-        place_rows[at].push(row);
-    }
-    let first: Vec<usize> = place_rows.iter().map(|rows| rows[0]).collect();
-    let mut by_patient: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (place, row) in first.iter().enumerate() {
-        by_patient.entry(tokens_test.meta.patient[*row]).or_default().push(place);
-    }
-    // Patients whose scored bricks hold tumour.
-    let judged: Vec<(usize, Vec<usize>)> = by_patient
-        .into_iter()
-        .filter(|(_, places)| places.iter().any(|p| tokens_test.meta.tumour[first[*p]] > 0))
-        .collect();
-    let tumour_of = |places: &[usize]| -> Vec<u32> { places.iter().map(|p| tokens_test.meta.tumour[first[*p]]).collect() };
-    let ids: Vec<usize> = (0..judged.len()).collect();
-    // A patient without a brick at least 5 % full has no average precision
-    // and is left out of that mean.
-    let mean_of = |values: &[f64], rows: &[usize]| {
-        let finite: Vec<f64> = rows.iter().map(|i| values[*i]).filter(|v| v.is_finite()).collect();
-        finite.iter().sum::<f64>() / finite.len().max(1) as f64
-    };
-    let summary = |values: &[f64]| -> String {
-        let (lo, hi) = interval(&bootstrap(&ids, 1000, seed, &|rows| mean_of(values, rows)));
-        format!("{:.3} [{lo:.2}, {hi:.2}]", mean_of(values, &ids))
-    };
-    let ceilings: Vec<f64> = judged.iter().map(|(_, places)| dice_ceiling(&tumour_of(places), brick_voxels)).collect();
-    println!("bricks, in clips that overlap the lungs: the tumour's volume from brick scores (held out, {} patients with tumour)", judged.len());
-    println!("  a brick is called tumour above the score that gives the best Dice on the training patients' sampled bricks;");
-    println!("  Dice counts voxels: a called brick counts whole, {brick_voxels} voxels. Mean over patients.");
-    println!("  ceiling: the best Dice any choice of whole bricks can reach: {}", summary(&ceilings));
-    println!("  {:<34}{:>10}   {:<24}{}", "features", "threshold", "Dice", "average precision");
-    let mut columns: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
-    for (set, (name, (model, scores))) in token_names.iter().zip(&fits).enumerate() {
-        let kept: Vec<usize> = (0..tokens_train.meta.label.len()).filter(|i| !tokens_train.meta.ignore[*i]).collect();
-        let train_scores: Vec<f64> = kept.iter().map(|i| model.score(tokens_train.features[set].row(*i))).collect();
-        let train_tumour: Vec<u32> = kept.iter().map(|i| tokens_train.meta.tumour[*i]).collect();
-        let train_weight: Vec<f32> = kept.iter().map(|i| tokens_train.meta.weight[*i]).collect();
-        let threshold = dice_threshold(&train_scores, &train_tumour, &train_weight, brick_voxels);
-        let (mut dices, mut precisions) = (Vec::new(), Vec::new());
-        for (_, places) in &judged {
-            let score: Vec<f64> = places.iter().map(|p| place_rows[*p].iter().map(|r| scores[*r]).sum::<f64>() / place_rows[*p].len() as f64).collect();
-            let tumour = tumour_of(places);
-            let called: Vec<usize> = (0..places.len()).filter(|i| score[*i] >= threshold).collect();
-            let hit: u64 = called.iter().map(|i| tumour[*i] as u64).sum();
-            let all: u64 = tumour.iter().map(|t| *t as u64).sum();
-            dices.push(2.0 * hit as f64 / ((called.len() * brick_voxels) as f64 + all as f64).max(f64::MIN_POSITIVE));
-            let judged_places: Vec<usize> = (0..places.len()).filter(|i| !tokens_test.meta.ignore[first[places[*i]]]).collect();
-            let s: Vec<f64> = judged_places.iter().map(|i| score[*i]).collect();
-            let l: Vec<bool> = judged_places.iter().map(|i| tokens_test.meta.label[first[places[*i]]]).collect();
-            precisions.push(average_precision(&s, &l));
-        }
-        println!("  {name:<34}{threshold:>10.2}   {:<24}{}", summary(&dices), summary(&precisions));
-        columns.push((dices, precisions));
-    }
-    for set in 1..columns.len() {
-        let d: Vec<f64> = columns[set].0.iter().zip(&columns[0].0).map(|(a, b)| a - b).collect();
-        let p: Vec<f64> = columns[set].1.iter().zip(&columns[0].1).map(|(a, b)| a - b).collect();
-        println!("  {} minus {}: Dice {}, average precision {}", token_names[set], token_names[0], summary(&d), summary(&p));
-    }
-    // For comparing two runs patient by patient.
-    if let Some(out) = &options.out {
-        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
-        let path = format!("{out}/brick-dice.tsv");
-        let heads: Vec<String> = token_names.iter().flat_map(|n| [format!("Dice: {n}"), format!("AP: {n}")]).collect();
-        let mut text = format!("patient\tceiling\t{}\n", heads.join("\t"));
-        for (at, (patient, _)) in judged.iter().enumerate() {
-            text.push_str(&format!("{}\t{:.4}", names[*patient], ceilings[at]));
-            for (dices, precisions) in &columns {
-                text.push_str(&format!("\t{:.4}\t{:.4}", dices[at], precisions[at]));
-            }
-            text.push('\n');
-        }
-        std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
-        println!("  per patient: {path}");
-    }
+    let per_patient = options.out.as_ref().map(|out| format!("{out}/brick-dice.tsv"));
+    volume_report("bricks", &token_names, &tokens_train, &tokens_test, &fits, brick_voxels, &names, per_patient, seed)?;
 
     // Clip scores from token scores: the best token, and the best eight.
     println!("clips that overlap the lungs, scored from their tokens' probe scores (held out)");
@@ -1418,6 +1529,23 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         }
         println!("  {name:<34}{:<26}{}", columns[0], columns[1]);
     }
+
+    // The fine bricks: the same probe and the same volume report.
+    if vjepa.is_some() {
+        let [fine_train, fine_test] = fine;
+        let fits = print_scores(
+            &format!("fine bricks ({} slices x 1/{FINE} x 1/{FINE} of the image), in clips that overlap the lungs: does the tumour fill the brick?", c.tubelet),
+            &fine_names,
+            &fine_train,
+            &fine_test,
+            &|meta, i| !meta.ignore[i],
+            true,
+            300,
+            seed,
+        );
+        let per_patient = options.out.as_ref().map(|out| format!("{out}/fine-brick-dice.tsv"));
+        volume_report("fine bricks", &fine_names, &fine_train, &fine_test, &fits, fine_voxels, &names, per_patient, seed)?;
+    }
     Ok(())
 }
 
@@ -1434,6 +1562,17 @@ mod tests {
         assert!((auroc(&[0.1, 0.8, 0.2, 0.9], &labels) - 0.75).abs() < 1e-12);
         assert!((spearman(&[1.0, 2.0, 3.0], &[10.0, 100.0, 1000.0]) - 1.0).abs() < 1e-12);
         assert!((spearman(&[1.0, 2.0, 3.0], &[3.0, 2.0, 1.0]) + 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fine_rows_average_onto_the_token_grid() {
+        // One layer, width 1, the value of a brick its row: token (0, 0) is
+        // the mean of rows 0 and 1 of columns 0 and 1.
+        let rows: Vec<f32> = (0..FINE * FINE).map(|brick| (brick / FINE) as f32).collect();
+        let tokens = halved(&rows, 1);
+        assert_eq!(tokens.len(), GRID * GRID);
+        assert_eq!(tokens[0], 0.5);
+        assert_eq!(tokens[GRID * GRID - 1], FINE as f32 - 1.5);
     }
 
     #[test]
