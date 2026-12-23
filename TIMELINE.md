@@ -828,3 +828,40 @@ clips. V-JEPA 2 columns are the earlier runs, repeated for comparison.
 - Limits, as noted before the runs: this ViT-L is distilled from ViT-G
   and was trained at 384 pixels but run here at 256. Whether its lead on
   tokens grows at its own resolution was not tested.
+
+## 2026-12-23 · Run F: the loss on visible tokens changes nothing for MiniJepa3D
+
+Run F as set above: run E with `--context-weight 0.5`. 3,000 steps in
+15 minutes, 80 held-out patients.
+
+| 80 held-out patients | E: SADL, three windows | F: E with the context loss |
+|---|---|---|
+| Alignment: median error below lung top | 36 mm | 36 mm |
+| Alignment: within 30 mm | 46.3 % | 45.8 % |
+| Alignment: rank correlation | +0.82 | +0.76 |
+| Clips, all: AUROC | 0.821 [0.78, 0.86] | 0.818 [0.78, 0.85] |
+| Clips, minus height | -0.01 [-0.04, +0.02] | -0.01 [-0.04, +0.02] |
+| Clips over the lungs | 0.720 [0.67, 0.77] | 0.719 [0.67, 0.77] |
+| Tokens | 0.913 [0.89, 0.93] | 0.911 [0.88, 0.93] |
+| Tokens, same slab only | 0.928 [0.89, 0.95] | 0.922 [0.88, 0.95] |
+| Tokens, minus position | +0.04 [+0.01, +0.06] | +0.04 [+0.01, +0.06] |
+| Clips from the best 8 token scores | 0.60 [0.55, 0.64] | 0.65 [0.59, 0.69] |
+| Effective rank of the encoder at the last step | 24.3 | 35.3 |
+
+- The probes do not move: every difference is a few thousandths.
+- Alignment is the same at the median and worse in rank correlation
+  (+0.82 to +0.76). Embeddings 24 mm apart are less alike than in E
+  (cosine 0.58 against 0.69), so the encoder varies faster along the
+  body; that fits a loss that asks each visible token to stand for its
+  own place, and it does not help matching slabs between patients.
+- Two things did change, neither of them a result on its own: the
+  encoder's effective rank at the end of training is higher (35 against
+  24), and slabs scored from their best 8 token scores go from 0.60 to
+  0.65, with overlapping intervals and still below position alone
+  (0.73).
+- The training losses (0.445 for F, 0.422 for E) are not comparable: F's
+  includes the context term.
+- Limits as written before the run: one seed each, a different
+  initialisation, weights that only range from 1 to 0.53 on this small
+  grid, and no deep supervision. This says the context loss with Meta's
+  weight does not help this model in this setup, not more.
