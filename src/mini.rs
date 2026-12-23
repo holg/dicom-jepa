@@ -19,7 +19,8 @@
 //!    small step towards the context encoder.
 
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
-use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::nn::conv::{Conv3d, Conv3dConfig};
+use burn::nn::{GroupNorm, GroupNormConfig, LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig3d};
 use burn::tensor::activation::{gelu, softmax};
 use burn::tensor::{Device, Distribution, Int, Tensor, TensorData};
 
@@ -39,6 +40,9 @@ pub struct MiniConfig {
     pub predictor_depth: usize,
     /// The hidden block, in tokens: (deep, high, wide).
     pub mask: (usize, usize, usize),
+    /// Tokens from a stack of 3-D convolutions ([`Stem`]) instead of one
+    /// linear map of each patch.
+    pub conv_stem: bool,
 }
 
 impl MiniConfig {
@@ -55,6 +59,7 @@ impl MiniConfig {
         predictor_width: 96,
         predictor_depth: 3,
         mask: (6, 6, 6),
+        conv_stem: false,
     };
 
     /// Token grid as (deep, high, wide).
@@ -121,11 +126,124 @@ impl Block {
     }
 }
 
+/// Tokens from three 3-D convolutions over the whole tubelet, in place of
+/// one linear map per patch: 4 x 4 in plane, then 3 x 3 x 3 halving every
+/// axis, then 3 x 3 x 3 halving in plane, with group normalisation and
+/// GELU after the first two. A token then also sees the voxels around its
+/// patch, about one patch to each side.
+///
+/// That reach must not show the context encoder what is hidden. With
+/// `visible` given, the hidden patches are set to zero in the input and
+/// again after each of the first two stages, so nothing computed from a
+/// hidden voxel reaches a visible token, the statistics of the group
+/// normalisation included.
+#[derive(Module, Debug)]
+pub struct Stem {
+    conv1: Conv3d,
+    norm1: GroupNorm,
+    conv2: Conv3d,
+    norm2: GroupNorm,
+    conv3: Conv3d,
+    channels: usize,
+    tubelet: usize,
+    patch: usize,
+    deep: usize,
+    high: usize,
+    wide: usize,
+}
+
+/// Channels after the first and second convolution of [`Stem`].
+const STEM: [usize; 2] = [24, 64];
+
+impl Stem {
+    /// The strides multiply to 2 x 16 x 16: the only patch it is built for.
+    pub fn fits(c: &MiniConfig) -> bool {
+        c.tubelet == 2 && c.patch == 16
+    }
+
+    fn new(c: &MiniConfig, device: &Device) -> Stem {
+        assert!(Stem::fits(c), "the convolutional stem needs tubelets of 2 slices and patches of 16 pixels");
+        let (deep, high, wide) = c.grid();
+        let conv = |from, to, kernel: [usize; 3], stride: [usize; 3], pad: usize| {
+            Conv3dConfig::new([from, to], kernel)
+                .with_stride(stride)
+                .with_padding(PaddingConfig3d::Explicit(pad, pad, pad))
+                .init(device)
+        };
+        Stem {
+            conv1: conv(c.channels, STEM[0], [1, 4, 4], [1, 4, 4], 0),
+            norm1: GroupNormConfig::new(8, STEM[0]).init(device),
+            conv2: conv(STEM[0], STEM[1], [3, 3, 3], [2, 2, 2], 1),
+            norm2: GroupNormConfig::new(8, STEM[1]).init(device),
+            conv3: conv(STEM[1], c.width, [3, 3, 3], [1, 2, 2], 1),
+            channels: c.channels,
+            tubelet: c.tubelet,
+            patch: c.patch,
+            deep,
+            high,
+            wide,
+        }
+    }
+
+    /// One where a token of `visible` lies, zero elsewhere, as `[1, 1,
+    /// deep * scale.0, high * scale.1, wide * scale.2]`.
+    fn shown(&self, visible: &[i64], scale: (usize, usize, usize), device: &Device) -> Tensor<5> {
+        let (gd, gh, gw) = (self.deep, self.high, self.wide);
+        let mut token = vec![0f32; gd * gh * gw];
+        for id in visible {
+            token[*id as usize] = 1.0;
+        }
+        let dims = [1, 1, gd * scale.0, gh * scale.1, gw * scale.2];
+        let mut data = Vec::with_capacity(dims[2] * dims[3] * dims[4]);
+        for d in 0..dims[2] {
+            for h in 0..dims[3] {
+                let row = (d / scale.0 * gh + h / scale.1) * gw;
+                data.extend((0..dims[4]).map(|w| token[row + w / scale.2]));
+            }
+        }
+        Tensor::from_data(TensorData::new(data, dims), device)
+    }
+
+    /// `[batch, tokens, patch_len]` to `[batch, tokens, width]`, every
+    /// token; with `visible`, as if the other patches were not there.
+    fn forward(&self, patches: Tensor<3>, visible: Option<&[i64]>) -> Tensor<3> {
+        let [batch, tokens, _] = patches.dims();
+        let (gd, gh, gw, t, p) = (self.deep, self.high, self.wide, self.tubelet, self.patch);
+        let device = patches.device();
+        // Patches back into the tubelet, `[batch, channels, frames, image, image]`.
+        let mut x: Tensor<5> = patches
+            .reshape([batch * gd, gh, gw, self.channels * t, p, p])
+            .permute([0, 3, 1, 4, 2, 5])
+            .reshape([batch, gd, self.channels, t, gh * p, gw * p])
+            .permute([0, 2, 1, 3, 4, 5])
+            .reshape([batch, self.channels, gd * t, gh * p, gw * p]);
+        if let Some(visible) = visible {
+            x = x * self.shown(visible, (t, p, p), &device);
+        }
+        let mut x = gelu(self.norm1.forward(self.conv1.forward(x)));
+        if let Some(visible) = visible {
+            x = x * self.shown(visible, (t, p / 4, p / 4), &device);
+        }
+        let mut x = gelu(self.norm2.forward(self.conv2.forward(x)));
+        if let Some(visible) = visible {
+            x = x * self.shown(visible, (t / 2, p / 8, p / 8), &device);
+        }
+        let x = self.conv3.forward(x);
+        let [_, width, _, _, _] = x.dims();
+        x.reshape([batch, width, tokens]).swap_dims(1, 2)
+    }
+}
+
 /// Patches to embeddings. Positions are added by the caller, so the same
 /// encoder runs on all tokens (target) or on a subset (context).
+///
+/// Exactly one of `embed` and `stem` is there. An absent one has no
+/// parameters, so encoders saved before there was a stem read back as
+/// they were written.
 #[derive(Module, Debug)]
 pub struct Encoder {
-    embed: Linear,
+    embed: Option<Linear>,
+    stem: Option<Stem>,
     blocks: Vec<Block>,
     norm: LayerNorm,
 }
@@ -133,17 +251,25 @@ pub struct Encoder {
 impl Encoder {
     pub fn new(c: &MiniConfig, device: &Device) -> Encoder {
         Encoder {
-            embed: LinearConfig::new(c.patch_len(), c.width).init(device),
+            embed: (!c.conv_stem).then(|| LinearConfig::new(c.patch_len(), c.width).init(device)),
+            stem: c.conv_stem.then(|| Stem::new(c, device)),
             blocks: (0..c.depth).map(|_| Block::new(c.width, device)).collect(),
             norm: LayerNormConfig::new(c.width).init(device),
         }
     }
 
     /// `patches` is `[batch, tokens, patch_len]`, `positions` is
-    /// `[1, tokens, width]`; `keep` selects tokens before the blocks.
-    pub fn forward(&self, patches: Tensor<3>, positions: Tensor<3>, keep: Option<Tensor<1, Int>>, heads: usize) -> Tensor<3> {
-        let mut x = self.embed.forward(patches) + positions;
+    /// `[1, tokens, width]`; `keep` selects tokens before the blocks, and
+    /// nothing of the other tokens' patches reaches the result.
+    pub fn forward(&self, patches: Tensor<3>, positions: Tensor<3>, keep: Option<&[i64]>, heads: usize) -> Tensor<3> {
+        let embedded = match (&self.stem, &self.embed) {
+            (Some(stem), _) => stem.forward(patches, keep),
+            (None, Some(embed)) => embed.forward(patches),
+            (None, None) => unreachable!("an encoder has a linear embedding or a stem"),
+        };
+        let mut x = embedded + positions;
         if let Some(keep) = keep {
+            let keep = Tensor::<1, Int>::from_data(TensorData::new(keep.to_vec(), [keep.len()]), &x.device());
             x = x.select(1, keep);
         }
         for block in &self.blocks {
@@ -267,6 +393,76 @@ pub fn block_mask(c: &MiniConfig, corner: (usize, usize, usize)) -> (Vec<i64>, V
         }
     }
     (visible, hidden)
+}
+
+/// Air ends and tissue begins here, in HU, for [`tissue_plane`].
+pub const TISSUE_HU: f32 = -950.0;
+
+/// Where to read "above -950 HU" from windowed input: the first channel
+/// whose window holds that value, and the value there. Without such a
+/// window, the first channel and everything above its lower end.
+pub fn tissue_plane(windows: &[crate::volume::Window]) -> (usize, f32) {
+    windows
+        .iter()
+        .position(|w| w.center - w.width / 2.0 < TISSUE_HU && TISSUE_HU < w.center + w.width / 2.0)
+        .map_or((0, 0.0), |k| (k, windows[k].normalize(TISSUE_HU)))
+}
+
+/// Per token of one tubelet (as [`patchify`] takes it, before any
+/// normalisation), the share of its voxels above `threshold` in plane
+/// `channel`; added to `out`, one value per token.
+pub fn tissue_share(clip: &[f32], c: &MiniConfig, channel: usize, threshold: f32, out: &mut [f32]) {
+    let (gd, gh, gw) = c.grid();
+    let (p, s) = (c.patch, c.image);
+    let voxels = (c.tubelet * p * p) as f32;
+    for d in 0..gd {
+        for kt in 0..c.tubelet {
+            let frame = &clip[((d * c.tubelet + kt) * c.channels + channel) * s * s..][..s * s];
+            for (y, row) in frame.chunks_exact(s).enumerate() {
+                for (x, value) in row.iter().enumerate() {
+                    if *value > threshold {
+                        out[(d * gh + y / p) * gw + x / p] += 1.0 / voxels;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a hidden block at a uniformly drawn place is worth beside one
+/// full of tissue: every place keeps this much weight.
+pub const TISSUE_FLOOR: f32 = 0.1;
+
+/// Every place the hidden block can go, with its weight: [`TISSUE_FLOOR`]
+/// plus the mean of `share` (one value per token) over the block.
+pub fn corner_weights(c: &MiniConfig, share: &[f32]) -> Vec<((usize, usize, usize), f32)> {
+    let (gd, gh, gw) = c.grid();
+    let (md, mh, mw) = c.mask;
+    let mut out = Vec::new();
+    for d in 0..=gd - md {
+        for h in 0..=gh - mh {
+            for w in 0..=gw - mw {
+                let (_, hidden) = block_mask(c, (d, h, w));
+                let mean = hidden.iter().map(|id| share[*id as usize]).sum::<f32>() / hidden.len() as f32;
+                out.push(((d, h, w), TISSUE_FLOOR + mean));
+            }
+        }
+    }
+    out
+}
+
+/// One place, drawn in proportion to its weight.
+pub fn weighted_corner(weights: &[((usize, usize, usize), f32)], rng: &mut Rng) -> (usize, usize, usize) {
+    const STEPS: usize = 1 << 30;
+    let total: f64 = weights.iter().map(|w| w.1 as f64).sum();
+    let mut at = rng.below(STEPS) as f64 / STEPS as f64 * total;
+    for (corner, weight) in weights {
+        at -= *weight as f64;
+        if at < 0.0 {
+            return *corner;
+        }
+    }
+    weights[weights.len() - 1].0
 }
 
 /// Cut one tubelet (`frames * channels * image * image` values, frame by
@@ -436,6 +632,7 @@ pub fn save_encoder(encoder: &Encoder, saved: &Saved, notes: &[(&str, String)], 
         ("input_mean", saved.stats.iter().map(|s| s.0.to_string()).collect::<Vec<_>>().join(" ")),
         ("input_std", saved.stats.iter().map(|s| s.1.to_string()).collect::<Vec<_>>().join(" ")),
         ("channels", c.channels.to_string()),
+        ("conv_stem", c.conv_stem.to_string()),
         (
             "windows",
             saved.windows.iter().map(|w| format!("{}/{}", w.center, w.width)).collect::<Vec<_>>().join(" "),
@@ -499,6 +696,8 @@ pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), Str
             width: size("width")?,
             depth: size("depth")?,
             heads: size("heads")?,
+            // Absent in files written before there was a stem.
+            conv_stem: ck.metadata.get("conv_stem").is_some_and(|v| v == "true"),
             ..MiniConfig::DEFAULT
         },
         stats,
@@ -507,6 +706,9 @@ pub fn load_encoder(path: &str, device: &Device) -> Result<(Encoder, Saved), Str
     let c = &saved.config;
     if c.tubelet == 0 || c.patch == 0 || c.heads == 0 || c.frames % c.tubelet != 0 || c.image % c.patch != 0 || c.width % c.heads != 0 || c.depth > 64 {
         return Err(format!("{path}: impossible sizes in the metadata"));
+    }
+    if c.conv_stem && !Stem::fits(c) {
+        return Err(format!("{path}: a convolutional stem with patches it is not built for"));
     }
     let names: Vec<(String, Vec<usize>)> = ck.entries.iter().map(|(n, e)| (n.clone(), e.shape.clone())).collect();
     let mut stored = Vec::with_capacity(names.len());
@@ -682,5 +884,221 @@ mod ema_tests {
         let all = context_weights(&c, &visible, &hidden);
         assert_eq!(all.len(), visible.len());
         assert!(all.iter().all(|w| *w > 0.5 && *w <= 1.0));
+    }
+}
+
+#[cfg(test)]
+mod stem_tests {
+    use super::*;
+
+    /// A grid of 2 x 2 x 2 tokens, with the patch the stem is built for.
+    fn small(conv_stem: bool) -> MiniConfig {
+        MiniConfig { channels: 3, frames: 4, image: 32, width: 24, depth: 1, mask: (1, 1, 1), conv_stem, ..MiniConfig::DEFAULT }
+    }
+
+    fn patches(c: &MiniConfig, clips: usize, device: &Device) -> Tensor<3> {
+        let mut rng = Rng(7);
+        let values: Vec<f32> = (0..clips * c.tokens() * c.patch_len()).map(|_| rng.below(2001) as f32 / 1000.0 - 1.0).collect();
+        Tensor::from_data(TensorData::new(values, [clips, c.tokens(), c.patch_len()]), device)
+    }
+
+    fn values<const D: usize>(t: Tensor<D>) -> Vec<f32> {
+        t.into_data().try_to_vec().unwrap()
+    }
+
+    #[test]
+    fn the_stem_gives_the_shapes_of_the_linear_embedding_and_takes_gradients() {
+        let device = crate::device().0.autodiff();
+        let (linear, conv) = (small(false), small(true));
+        let visible = [0i64, 3, 5];
+        for c in [linear, conv] {
+            let encoder = Encoder::new(&c, &device);
+            assert_eq!(encoder.stem.is_some(), c.conv_stem);
+            assert_eq!(encoder.embed.is_some(), !c.conv_stem);
+            let input = patches(&c, 2, &device);
+            let pos = positions(&c, c.width, &device);
+            let all = encoder.forward(input.clone(), pos.clone(), None, c.heads);
+            assert_eq!(all.dims(), [2, 8, 24]);
+            let some = encoder.forward(input, pos, Some(&visible), c.heads);
+            assert_eq!(some.dims(), [2, 3, 24]);
+            let grads = some.powi_scalar(2).mean().backward();
+            let first = match (&encoder.stem, &encoder.embed) {
+                (Some(stem), _) => values(stem.conv1.weight.grad(&grads).expect("a gradient for the stem")),
+                (_, Some(embed)) => values(embed.weight.grad(&grads).expect("a gradient for the embedding")),
+                _ => unreachable!(),
+            };
+            assert!(first.iter().all(|g| g.is_finite()));
+            assert!(first.iter().any(|g| *g != 0.0));
+        }
+    }
+
+    #[test]
+    fn the_stem_puts_patches_back_in_place() {
+        // One channel, value = token id everywhere in the token's patch:
+        // after the first convolution with weights 1/16 and no bias, each
+        // 4 x 4 cell holds its token's id.
+        let (device, _) = crate::device();
+        let c = MiniConfig { channels: 1, ..small(true) };
+        let stem = Stem::new(&c, &device);
+        let data: Vec<f32> = (0..c.tokens()).flat_map(|id| vec![id as f32; c.patch_len()]).collect();
+        let input = Tensor::<3>::from_data(TensorData::new(data, [1, c.tokens(), c.patch_len()]), &device);
+        let (gd, gh, gw, t, p) = (stem.deep, stem.high, stem.wide, stem.tubelet, stem.patch);
+        let clip: Tensor<5> = input
+            .reshape([gd, gh, gw, t, p, p])
+            .permute([0, 3, 1, 4, 2, 5])
+            .reshape([1, gd, 1, t, gh * p, gw * p])
+            .permute([0, 2, 1, 3, 4, 5])
+            .reshape([1, 1, gd * t, gh * p, gw * p]);
+        let got = values(clip);
+        for (frame, plane) in got.chunks_exact(32 * 32).enumerate() {
+            for (y, row) in plane.chunks_exact(32).enumerate() {
+                for (x, value) in row.iter().enumerate() {
+                    assert_eq!(*value, ((frame / 2 * 2 + y / 16) * 2 + x / 16) as f32);
+                }
+            }
+        }
+        // And the map of what is shown follows the same order.
+        let shown = values(stem.shown(&[1, 6], (t, p, p), &device));
+        assert_eq!(shown.len(), 4 * 32 * 32);
+        assert_eq!(shown[16], 1.0, "token 1: first layer, top right");
+        assert_eq!(shown[0], 0.0);
+        assert_eq!(shown[2 * 32 * 32 + 16 * 32], 1.0, "token 6: second layer, bottom left");
+        assert_eq!(shown.iter().sum::<f32>(), 2.0 * c.patch_len() as f32);
+    }
+
+    #[test]
+    fn hidden_patches_do_not_reach_the_context_encoder() {
+        let (device, _) = crate::device();
+        let c = small(true);
+        let encoder = Encoder::new(&c, &device).no_grad();
+        let pos = positions(&c, c.width, &device);
+        let visible = [0i64, 1, 2, 4, 7];
+        let a = patches(&c, 1, &device);
+        // Other values in the hidden patches 3, 5 and 6.
+        let mut changed = values(a.clone());
+        for token in [3usize, 5, 6] {
+            for value in &mut changed[token * c.patch_len()..(token + 1) * c.patch_len()] {
+                *value = 5.0 - *value;
+            }
+        }
+        let b = Tensor::<3>::from_data(TensorData::new(changed, [1, c.tokens(), c.patch_len()]), &device);
+        let seen_a = values(encoder.forward(a.clone(), pos.clone(), Some(&visible), c.heads));
+        let seen_b = values(encoder.forward(b.clone(), pos.clone(), Some(&visible), c.heads));
+        assert_eq!(seen_a, seen_b, "the context encoder saw a hidden patch");
+        // Without the mask the stem does reach across patches.
+        let all_a = values(encoder.forward(a, pos.clone(), None, c.heads));
+        let all_b = values(encoder.forward(b, pos, None, c.heads));
+        assert!(all_a[..c.width].iter().zip(&all_b[..c.width]).any(|(x, y)| (x - y).abs() > 1e-4));
+    }
+
+    #[test]
+    fn a_stem_encoder_reads_back_and_the_target_follows_its_stem() {
+        let device = crate::device().0;
+        let c = small(true);
+        let encoder = Encoder::new(&c, &device).no_grad();
+        let saved = Saved {
+            config: c,
+            stats: vec![(0.1, 0.2); 3],
+            windows: vec![crate::volume::Window::SOFT_TISSUE, crate::volume::Window::LUNG, crate::volume::Window::BONE],
+        };
+        let dir = std::env::temp_dir().join(format!("dicom-jepa-stem-{}", std::process::id()));
+        let path = dir.join("e.safetensors").to_string_lossy().to_string();
+        save_encoder(&encoder, &saved, &[], &path).unwrap();
+        let (loaded, back) = load_encoder(&path, &device).unwrap();
+        assert!(back.config.conv_stem);
+        let input = patches(&c, 1, &device);
+        let pos = positions(&c, c.width, &device);
+        assert_eq!(
+            values(encoder.forward(input.clone(), pos.clone(), None, c.heads)),
+            values(loaded.forward(input.clone(), pos.clone(), None, c.heads))
+        );
+        // A linear encoder's file says so, and neither reads as the other.
+        let linear = Encoder::new(&small(false), &device).no_grad();
+        let linear_path = dir.join("l.safetensors").to_string_lossy().to_string();
+        save_encoder(&linear, &Saved { config: small(false), ..saved.clone() }, &[], &linear_path).unwrap();
+        let (linear_back, linear_saved) = load_encoder(&linear_path, &device).unwrap();
+        assert!(!linear_saved.config.conv_stem);
+        assert_eq!(
+            values(linear.forward(input.clone(), pos.clone(), None, c.heads)),
+            values(linear_back.forward(input.clone(), pos.clone(), None, c.heads))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // The moving average covers the stem: 3 convolutions and 2 norms
+        // with weight and bias, then one block and the last norm.
+        let mut collect = Collect(Vec::new());
+        encoder.visit(&mut collect);
+        assert_eq!(collect.0.len(), 10 + 16 + 2);
+        let target = Encoder::new(&c, &device).no_grad();
+        let before = values(target.forward(input.clone(), pos.clone(), None, c.heads));
+        let copied = ema_update(target, &encoder, 0.0);
+        let after = values(copied.forward(input.clone(), pos.clone(), None, c.heads));
+        let online = values(encoder.forward(input, pos, None, c.heads));
+        assert!(before.iter().zip(&online).any(|(a, b)| (a - b).abs() > 1e-3));
+        assert!(after.iter().zip(&online).all(|(a, b)| (a - b).abs() < 1e-4));
+        let stem = |e: &Encoder| values(e.stem.as_ref().unwrap().conv2.weight.val());
+        assert_eq!(stem(&copied), stem(&encoder));
+    }
+}
+
+#[cfg(test)]
+mod tissue_tests {
+    use super::*;
+
+    #[test]
+    fn the_plane_and_value_for_tissue_come_from_the_windows() {
+        use crate::volume::Window;
+        // Soft tissue ends at -160 HU, the lung window holds -950.
+        let (channel, above) = tissue_plane(&[Window::SOFT_TISSUE, Window::LUNG, Window::BONE]);
+        assert_eq!(channel, 1);
+        assert!((above - 400.0 / 1500.0).abs() < 1e-6);
+        assert_eq!(tissue_plane(&[Window::SOFT_TISSUE]), (0, 0.0));
+    }
+
+    #[test]
+    fn blocks_over_tissue_are_drawn_more_often_than_blocks_over_air() {
+        // Two channels, 8 x 8 x 8 tokens; the second channel is read. The
+        // left half of every slice is air (0), the right half tissue (1).
+        let c = MiniConfig { channels: 2, mask: (2, 2, 2), ..MiniConfig::DEFAULT };
+        let mut clip = vec![0f32; c.frames * c.frame_len()];
+        for frame in 0..c.frames {
+            let plane = &mut clip[(frame * 2 + 1) * c.image * c.image..][..c.image * c.image];
+            for row in plane.chunks_exact_mut(c.image) {
+                row[c.image / 2..].fill(1.0);
+            }
+        }
+        let mut share = vec![0f32; c.tokens()];
+        tissue_share(&clip, &c, 1, 0.5, &mut share);
+        assert_eq!(share[3], 0.0);
+        assert_eq!(share[4], 1.0);
+        // The first channel is all air.
+        let mut none = vec![0f32; c.tokens()];
+        tissue_share(&clip, &c, 0, 0.5, &mut none);
+        assert!(none.iter().all(|s| *s == 0.0));
+
+        let weights = corner_weights(&c, &share);
+        assert_eq!(weights.len(), 7 * 7 * 7);
+        let weight = |w: usize| weights.iter().find(|(corner, _)| *corner == (0, 0, w)).unwrap().1;
+        assert!((weight(0) - 0.1).abs() < 1e-6, "air only");
+        assert!((weight(3) - 0.6).abs() < 1e-6, "half and half");
+        assert!((weight(6) - 1.1).abs() < 1e-6, "tissue only");
+
+        // Columns 0..=2 are air only, 4..=6 tissue only: 11 to 1.
+        let mut rng = Rng(1 ^ 0x9E37_79B9_7F4A_7C15);
+        let (mut air, mut tissue) = (0usize, 0usize);
+        const DRAWS: usize = 20_000;
+        for _ in 0..DRAWS {
+            match weighted_corner(&weights, &mut rng).2 {
+                0..=2 => air += 1,
+                4..=6 => tissue += 1,
+                _ => {}
+            }
+        }
+        // Expected shares: 0.3 / 4.2 and 3.3 / 4.2 of the draws.
+        assert!(air > DRAWS / 20 && air < DRAWS / 10, "{air} draws over air");
+        assert!(tissue > DRAWS * 3 / 4 && tissue < DRAWS * 82 / 100, "{tissue} draws over tissue");
+        // The same seed draws the same places.
+        let (mut a, mut b) = (Rng(5), Rng(5));
+        assert!((0..50).all(|_| weighted_corner(&weights, &mut a) == weighted_corner(&weights, &mut b)));
     }
 }

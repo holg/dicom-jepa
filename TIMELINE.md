@@ -1221,3 +1221,64 @@ So on this cohort, with one mean row per patient and a linear fit, the
 frozen encoders carry about what the tumour's volume carries and no more.
 What would test them harder is named, not done: a fit on the tokens
 instead of their mean, a Cox model on survival time, more patients.
+
+## 2026-12-23 · MiniJepa3D: a convolutional stem and tissue-biased masking, built; runs G and H set up
+
+No result on held-out patients yet.
+
+The aim is a MiniJepa3D that beats run E on the 80 held-out patients.
+Run E to beat: 36.0 mm median error below the lung top, rank correlation
++0.82; clips 0.821; tokens 0.913, brick average precision 0.18, brick
+Dice 0.03 (ceiling 0.29).
+
+Two switches for `train`, both off by default:
+
+- `--conv-stem`: the linear patch embedding is replaced by three 3-D
+  convolutions over the whole tubelet (4 x 4 in plane to 24 channels;
+  3 x 3 x 3 halving every axis to 64; 3 x 3 x 3 halving in plane to 192;
+  group normalisation and GELU after the first two). The token grid is
+  the same 8 x 8 x 8 of 192. A token now sees about one patch to each
+  side of its own. 3.42 M parameters against 3.34 M.
+- A choice that was not in the request and matters: overlapping
+  convolutions would show the context encoder the voxels it is meant to
+  predict. So for the context encoder the hidden patches are set to zero
+  in the input and again after each of the first two stages (as ConvMAE
+  does); the target encoder sees everything. A test changes the hidden
+  patches and checks the context encoder's output does not move.
+- `--tissue-mask`: the hidden 6 x 6 x 6 block is placed in proportion to
+  0.1 + the share of its voxels above -950 HU, read from the lung window
+  before normalisation, averaged over the batch (the block is the same
+  for the whole batch, as before). With only 27 places for a block that
+  covers three quarters of each axis, the weights differ little; this
+  switch may do next to nothing.
+- The checkpoint says whether it has a stem, and `align`, `probe` and
+  `frames` build the matching encoder. The moving average covers the
+  stem's parameters.
+
+Checked before any training: 42 tests pass (shapes and gradients with
+and without the stem, patches put back in place, no leak from hidden
+patches, both kinds of checkpoint read back, the moving average follows
+the stem, blocks over tissue drawn 11 times as often as blocks over air
+on a half-and-half volume). Run E's checkpoint gives the same probe
+output as before, and 20 default training steps give the same losses,
+digit for digit. On 14 training patients, 20 steps with both switches:
+loss 0.93 to 0.59, no NaN, 1.6 steps/s against 2.9, 2.6 GB peak against
+2.4 GB.
+
+Set before the runs. All: 336 training patients, 80 held out, SADL 0.01,
+windows soft+lung+bone with one mean and standard deviation per channel,
+batch 16, seed 1, learning rate and its schedule as in run E (warm-up
+over a tenth of the steps, then cosine decay to a tenth of the peak).
+
+- Run H: run E's 3,000 steps with `--conv-stem --tissue-mask`. The two
+  switches are changed together, so H cannot say which one did what.
+- Run G: run E exactly, with 12,000 steps instead of 3,000.
+- If H beats run E in brick average precision (above 0.175) or in
+  alignment (below 36.0 mm), run H-12k follows: H with 12,000 steps.
+  This rule reads the held-out patients once to decide on one more run;
+  it was fixed here beforehand.
+- H runs first because it is shorter; the order changes nothing else.
+
+After each: `align` and `probe` on the 80, the full tables here. One
+seed each: a difference from run E smaller than the intervals is not a
+result.

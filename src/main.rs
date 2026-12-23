@@ -48,6 +48,8 @@ const USAGE: &str = "usage:
                                         [--momentum M] [--seed S] [--window W] [--map out.png]
                     [--sadl-weight L] [--sadl-eps E] [--sadl-alpha A] [--sadl-target-q Q] [--var-weight V] [--context-weight C]
                     [--windows soft+lung+bone]   one input channel per window
+                    [--conv-stem]     tokens from three 3-D convolutions instead of a linear patch embedding
+                    [--tissue-mask]   the hidden block more often where there is tissue (above -950 HU)
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors] [--save-every N]
   dicom-jepa adapt  <folder of patient folders> --hold-out K [--steps N] [--batch B] [--lr R] [--momentum M] [--seed S]
                     [--lora-blocks N] [--lora-rank R] [--sadl-weight L] [--vjepa-windows soft+lung+bone]
@@ -134,6 +136,10 @@ struct Options {
     var_weight: f32,
     /// `train`: weight of the loss on visible tokens (V-JEPA 2.1); 0 leaves it out.
     context_weight: f32,
+    /// `train`: tokens from 3-D convolutions instead of a linear patch embedding.
+    conv_stem: bool,
+    /// `train`: place the hidden block more often where there is tissue.
+    tissue_mask: bool,
 }
 
 impl Options {
@@ -185,6 +191,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         sadl: sadl::SadlConfig::DEFAULT,
         var_weight: 0.0,
         context_weight: 0.0,
+        conv_stem: false,
+        tissue_mask: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -194,6 +202,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 return Err(format!("unexpected argument {flag}"));
             }
             out.study = flag.to_string();
+            i += 1;
+            continue;
+        }
+        // Switches take no value.
+        if matches!(flag, "--conv-stem" | "--tissue-mask") {
+            out.conv_stem |= flag == "--conv-stem";
+            out.tissue_mask |= flag == "--tissue-mask";
             i += 1;
             continue;
         }

@@ -335,7 +335,8 @@ fn single(options: &Options, c: &MiniConfig) -> Result<Data, String> {
 
 pub fn train_command(options: Options) -> Result<(), String> {
     let windows = options.windows();
-    let c = MiniConfig { channels: windows.len(), ..MiniConfig::DEFAULT };
+    let c = MiniConfig { channels: windows.len(), conv_stem: options.conv_stem, ..MiniConfig::DEFAULT };
+    let (tissue_channel, tissue_above) = crate::mini::tissue_plane(&windows);
     let (training, held_out, step_mm) = match options.hold_out {
         Some(k) => corpus(&options, &c, k)?,
         None => single(&options, &c)?,
@@ -389,6 +390,9 @@ pub fn train_command(options: Options) -> Result<(), String> {
         c.predictor_width,
         model.num_params()
     );
+    if c.conv_stem {
+        println!("stem        three 3-D convolutions in place of the linear patch embedding; hidden patches zeroed for the context encoder");
+    }
     println!(
         "input       {} channel(s): {}",
         windows.len(),
@@ -401,6 +405,14 @@ pub fn train_command(options: Options) -> Result<(), String> {
         c.mask.2,
         100.0 * (c.mask.0 * c.mask.1 * c.mask.2) as f32 / c.tokens() as f32
     );
+    if options.tissue_mask {
+        println!(
+            "            placed in proportion to {} + the share of its voxels above {} HU (channel {}, mean over the batch)",
+            crate::mini::TISSUE_FLOOR,
+            crate::mini::TISSUE_HU,
+            tissue_channel + 1
+        );
+    }
 
     let evaluate_all = |encoder: &Encoder| -> Result<Vec<Report>, String> {
         held_out.iter().map(|h| evaluate(encoder, h, &c, &stats, &pos, &device)).collect()
@@ -419,6 +431,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
             ("sadl_weight", options.sadl_weight.to_string()),
             ("var_weight", options.var_weight.to_string()),
             ("context_weight", options.context_weight.to_string()),
+            ("tissue_mask", options.tissue_mask.to_string()),
         ];
         crate::mini::save_encoder(target, &saved, &notes, path)
     };
@@ -442,6 +455,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
     let log_every = (options.steps / 15).max(1);
     for step in 0..options.steps {
         let mut patches = Vec::with_capacity(options.batch * c.tokens() * c.patch_len());
+        let mut tissue = vec![0f32; if options.tissue_mask { c.tokens() } else { 0 }];
         for _ in 0..options.batch {
             // A start position drawn uniformly over all training stacks.
             let mut pick = rng.below(starts);
@@ -457,30 +471,38 @@ pub fn train_command(options: Options) -> Result<(), String> {
                     }
                 })
                 .ok_or("no training stack")?;
-            patchify(&stack.data[pick * frame..(pick + c.frames) * frame], &c, &stats, &mut patches);
+            let clip = &stack.data[pick * frame..(pick + c.frames) * frame];
+            patchify(clip, &c, &stats, &mut patches);
+            if options.tissue_mask {
+                crate::mini::tissue_share(clip, &c, tissue_channel, tissue_above, &mut tissue);
+            }
         }
         let patches = Tensor::<3>::from_data(
             TensorData::new(patches, [options.batch, c.tokens(), c.patch_len()]),
             &device,
         );
-        let corner = (
-            rng.below(gd - c.mask.0 + 1),
-            rng.below(gh - c.mask.1 + 1),
-            rng.below(gw - c.mask.2 + 1),
-        );
+        // The block is the same for the whole batch. Uniformly placed, or
+        // more often where the batch holds tissue.
+        let corner = if options.tissue_mask {
+            tissue.iter_mut().for_each(|share| *share /= options.batch as f32);
+            crate::mini::weighted_corner(&crate::mini::corner_weights(&c, &tissue), &mut rng)
+        } else {
+            (rng.below(gd - c.mask.0 + 1), rng.below(gh - c.mask.1 + 1), rng.below(gw - c.mask.2 + 1))
+        };
         let (visible, hidden) = block_mask(&c, corner);
         let near = crate::mini::context_weights(&c, &visible, &hidden);
         let index = |ids: Vec<i64>| {
             let n = ids.len();
             Tensor::<1, Int>::from_data(TensorData::new(ids, [n]), &device)
         };
+        let visible_ids = visible.clone();
         let (visible, hidden) = (index(visible), index(hidden));
 
         let log = step % log_every == 0 || step + 1 == options.steps;
         let full = target.forward(patches.clone(), pos.clone(), None, c.heads).detach();
         let normed = normalise_tokens(full.clone());
         let wanted = normed.clone().select(1, hidden.clone());
-        let context = model.encoder.forward(patches, pos.clone(), Some(visible.clone()), c.heads);
+        let context = model.encoder.forward(patches, pos.clone(), Some(&visible_ids), c.heads);
         let seen = (options.context_weight > 0.0).then(|| normed.clone().select(1, visible.clone()));
         // SADL: H is the context encoder's output, Z the normalised targets.
         // With weight 0 it is only measured, on the steps that are logged,
