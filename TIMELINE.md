@@ -1282,3 +1282,37 @@ over a tenth of the steps, then cosine decay to a tenth of the peak).
 After each: `align` and `probe` on the 80, the full tables here. One
 seed each: a difference from run E smaller than the intervals is not a
 result.
+
+## 2026-12-24 · The three frozen encoders, patient by patient: V-JEPA 2.1 is ahead
+
+Not a new run. The per-patient Dice and average precision that `probe`
+wrote for frozen V-JEPA 2, V-JEPA 2.1 (both three windows) and CT-FM
+are compared on the same 80 held-out patients by a new command,
+`paired`: mean difference over patients, interval from 2,000 resamples
+of patients. Until now each encoder had its own interval and "the
+intervals just touch" was all that could be said. What is compared
+(both grids, Dice and average precision, all three pairs) was fixed
+before the first run of the command; there was one run.
+
+| | Fine-brick Dice | Fine-brick AP | Token-grid Dice | Token-grid AP |
+|---|---|---|---|---|
+| V-JEPA 2.1 minus V-JEPA 2 | +0.059 [+0.027, +0.092] | +0.139 [+0.101, +0.175] | +0.024 [+0.005, +0.043] | +0.099 [+0.046, +0.149] |
+| V-JEPA 2.1 minus CT-FM | +0.083 [+0.053, +0.114] | +0.160 [+0.104, +0.213] | +0.036 [+0.017, +0.055] | +0.162 [+0.098, +0.225] |
+| V-JEPA 2 minus CT-FM | +0.024 [-0.009, +0.055] | +0.021 [-0.026, +0.067] | +0.012 [-0.010, +0.033] | +0.064 [+0.002, +0.130] |
+
+- V-JEPA 2.1 is ahead of V-JEPA 2 and of CT-FM on all four measures,
+  every interval clear of zero. In fine-brick average precision it is
+  ahead in 65 and 61 of the 80 patients.
+- V-JEPA 2 against CT-FM is not decided: three of four intervals hold
+  zero, the fourth starts at +0.002. Twelve intervals were read; one
+  that close to zero is not a finding.
+- In Dice many patients tie at zero (no brick called, or none hit), so
+  "ahead in 44 of 80" beside a clear mean difference is no
+  contradiction. Token-grid average precision is over the 68 patients
+  with a token at least 5 % full.
+- The earlier caveats stand: frozen features under one linear probe, one
+  way of reading CT-FM, and the same 80 patients as everything else.
+
+CT-FM's size, counted from the checkpoint: 77.8 M parameters in 83
+tensors (convolutions and batch-norm weights; running statistics not
+counted).

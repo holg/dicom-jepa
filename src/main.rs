@@ -22,6 +22,7 @@ mod fetch;
 mod frames;
 mod mini;
 mod model;
+mod paired;
 mod sadl;
 mod seg;
 mod similarity;
@@ -60,6 +61,8 @@ const USAGE: &str = "usage:
                     [--ctfm file.safetensors]   CT-FM in place of V-JEPA (align and probe)
                     [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
+  dicom-jepa paired <a/brick-dice.tsv,b/brick-dice.tsv[,more]> [--seed S]
+                    the last feature set of each per-patient file of `probe --out`, compared patient by patient
   dicom-jepa clinical <patients.tsv[,more.tsv]> --clinical table.csv [--seed S]
                     stage and survival from the patient rows of `probe --out`; no images are read
   dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
@@ -571,6 +574,7 @@ fn main() {
         Some("frames") => parse(&args[1..]).and_then(frames::frames_command),
         Some("align") => parse(&args[1..]).and_then(eval::align_command),
         Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
+        Some("paired") => parse(&args[1..]).and_then(paired::paired_command),
         Some("clinical") => parse(&args[1..]).and_then(clinical::clinical_command),
         Some("fetch") => fetch::fetch_command(&args[1..]),
         _ => Err(format!("{USAGE}\n{}", fetch::USAGE.trim_start_matches("usage:\n"))),

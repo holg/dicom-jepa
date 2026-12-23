@@ -72,6 +72,7 @@ cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 16 --mini t
     --vjepa tmp/weights/vjepa2-vitl-fpc64-256.safetensors
 cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 80 --mini tmp/runs/enc.safetensors \
     --ctfm tmp/weights/ct-fm-feature-extractor.safetensors --out tmp/runs/ctfm   # CT-FM; also writes patients.tsv
+cargo run --release -- paired tmp/runs/a/fine-brick-dice.tsv,tmp/runs/b/fine-brick-dice.tsv   # two encoders, patient by patient
 cargo run --release -- clinical tmp/runs/ctfm/patients.tsv --clinical lung1-clinical.csv   # stage and survival
 cargo run --release -- adapt  samples/idc/nsclc_radiomics --hold-out 80 --steps 600 --batch 4 \
     --vjepa-windows soft+lung+bone --save tmp/runs/lora.safetensors      # V-JEPA 2 with adapters, see below
@@ -119,7 +120,7 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   | CT-FM, frozen | 0.83 | 0.96 |
 
 - The three large frozen encoders side by side (V-JEPA with three HU
-  windows; CT-FM is a 3-D CNN pretrained on 148,000 CTs). Bricks are a
+  windows; CT-FM is a 3-D CNN of 78 M parameters pretrained on 148,000 CTs). Bricks are a
   quarter of a token, about 6 x 30 x 30 mm; Dice is the tumour's volume
   from thresholded brick scores, where the best any choice of whole
   bricks can reach is 0.52:
@@ -133,10 +134,14 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   | Brick Dice | 0.20 | 0.26 | 0.18 |
   | Brick average precision | 0.39 | 0.53 | 0.37 |
 
-  CT-FM matches anatomy best; V-JEPA 2.1 traces the tumour best. The
-  encoders were scored in separate runs, without paired differences, and
-  the NSCLC-Radiomics scans may have been among CT-FM's unlabelled
-  pretraining data. Position alone gives a brick Dice of 0.03.
+  CT-FM matches anatomy best; V-JEPA 2.1 traces the tumour best. Patient
+  by patient on the same 80, V-JEPA 2.1 is ahead of V-JEPA 2 by 0.06
+  [0.03, 0.09] in brick Dice and 0.14 [0.10, 0.18] in average precision,
+  and ahead of CT-FM by 0.08 [0.05, 0.11] and 0.16 [0.10, 0.21];
+  V-JEPA 2 against CT-FM is not decided. No such comparison was made for
+  matching anatomy. The NSCLC-Radiomics scans may have been among
+  CT-FM's unlabelled pretraining data. Position alone gives a brick Dice
+  of 0.03.
 - Stage and survival from one row per patient (the mean token over the
   thorax, or over the tumour): no encoder is better than tumour volume,
   age and sex together on two-year survival, overall stage, T stage or
