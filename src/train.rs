@@ -95,6 +95,8 @@ pub(crate) struct Patient {
     /// Median slice step in mm, and (rows, cols).
     pub step: f64,
     pub grid: (usize, usize),
+    /// Area of one pixel in mm2.
+    pub pixel_area: f64,
     /// Position of each slice along the slice normal, in mm.
     pub z: Vec<f64>,
     pub normal: [f64; 3],
@@ -180,6 +182,7 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
         },
         step,
         grid: (g.rows, g.cols),
+        pixel_area: pixel_area as f64,
         z,
         normal: crate::study::normal(&orientation),
         multi_frame: study

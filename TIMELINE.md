@@ -994,3 +994,92 @@ table: frozen V-JEPA 2 with three windows, frozen V-JEPA 2.1 with three
 windows, frozen CT-FM, each beside run E. The runs with tokens only were
 stopped for these; one had finished (V-JEPA 2) and its numbers were not
 read before this was written. Nothing is chosen on held-out patients.
+
+## 2026-12-23 · Brick Dice: V-JEPA 2.1 ahead of V-JEPA 2, both far from the ceiling
+
+Frozen V-JEPA 2 and 2.1, three windows, beside run E; 336 patients to
+fit, 80 held out. CT-FM has not finished. Mean over patients, intervals
+from resampling patients.
+
+Token grid (bricks of about 6 x 60 x 60 mm, ceiling 0.29 [0.25, 0.32]):
+
+| | Dice | Average precision |
+|---|---|---|
+| Position | 0.03 [0.02, 0.05] | 0.12 [0.09, 0.16] |
+| Position, mean and spread of HU | 0.04 [0.02, 0.06] | 0.16 [0.11, 0.20] |
+| MiniJepa3D, random init | 0.02 [0.01, 0.03] | 0.09 [0.07, 0.11] |
+| MiniJepa3D, trained (run E) | 0.03 [0.02, 0.04] | 0.18 [0.13, 0.23] |
+| V-JEPA 2, frozen | 0.13 [0.10, 0.16] | 0.54 [0.46, 0.61] |
+| V-JEPA 2.1, frozen | 0.15 [0.12, 0.19] | 0.64 [0.55, 0.71] |
+
+Fine grid (about 6 x 30 x 30 mm, ceiling 0.52 [0.47, 0.56]):
+
+| | AUROC per brick | Dice | Average precision |
+|---|---|---|---|
+| Position | 0.87 [0.85, 0.89] | 0.03 [0.01, 0.04] | 0.05 [0.04, 0.07] |
+| Position, mean and spread of HU | 0.87 [0.85, 0.88] | 0.03 [0.02, 0.04] | 0.04 [0.03, 0.05] |
+| V-JEPA 2, frozen | 0.96 [0.94, 0.98] | 0.20 [0.16, 0.24] | 0.39 [0.34, 0.45] |
+| V-JEPA 2.1, frozen | 0.98 [0.96, 0.99] | 0.26 [0.22, 0.30] | 0.53 [0.46, 0.60] |
+
+- The harder question separates the encoders where the AUROC per brick
+  did not: on both grids V-JEPA 2.1 is ahead of V-JEPA 2 in Dice and in
+  average precision. The two were scored in separate runs and no paired
+  difference was computed; the intervals overlap at their ends.
+- MiniJepa3D adds nothing to position in Dice. In average precision the
+  trained encoder is +0.05 [0.01, 0.10] above position, the untrained one
+  below it.
+- The finer grid raises the ceiling from 0.29 to 0.52 and the Dice of
+  both V-JEPA models, but they reach half of that ceiling at best. A
+  linear probe on frozen tokens finds the tumour's place, not its outline.
+- Average precision is lower on the fine grid: 1 % of the bricks are
+  positive there, a different question from the token grid's.
+
+## 2026-12-23 · Stage and survival from one row per patient: set up
+
+No result on held-out patients yet.
+
+The second question after the tumour's volume: does an encoder's view of
+the patient say something about stage and survival? NSCLC-Radiomics
+comes with a clinical table (age, sex, T, N, M and overall stage,
+histology, survival time and whether the patient died); it is fetched
+from the collection's page, not committed.
+
+- `probe --out dir` now also writes `dir/patients.tsv`: per patient the
+  volume of the segment GTV-1 in ml and, per encoder, two rows on the
+  token grid: *thorax*, the mean token over the body in clips that
+  overlap the lungs, and *tumour*, the mean token weighted by the voxels
+  of tumour inside it. The second uses the given segmentation, as
+  radiomics does.
+- `clinical` reads those rows and the table, no images. Four yes-or-no
+  questions, written before any run:
+  dead within two years against alive at two years (the two patients who
+  left follow-up alive before that are left out); overall stage III
+  against I and II; T3 or T4 against T1 and T2; N1 to N3 against N0.
+  Values outside the scale (T 5, N 4, missing) are left out of their
+  question. M is not asked: 417 of 422 are M0.
+- One logistic regression per question and feature set, the penalty by
+  five-fold cross-validation inside the patients fitted on. Feature sets:
+  age and sex; tumour volume (log); the three together, the reference;
+  each encoder's thorax row and tumour row.
+- Scored twice. Out of fold: each of the 336 training patients scored by
+  a fit on the other four fifths. Held out: the 80 scored by a fit on all
+  336. AUROC with intervals from resampling patients, and each set minus
+  the reference on the same resamples. For the survival question also
+  the concordance of the same scores with the time of death (Harrell).
+- Why both: 80 patients give an AUROC to about +-0.12, too wide to tell
+  encoders apart. The out-of-fold score has four times the patients.
+  MiniJepa3D has seen the training patients' images without labels, so
+  for it only the held-out column is clean; the frozen encoders have no
+  such tie, CT-FM's possible pretraining on these scans aside.
+- Not a survival model: no Cox regression, the two-year answer is fitted
+  and its score compared with survival time.
+- Checked on 14 training patients (ten to fit, four to score, none of
+  the 80 held out): it runs; the volumes are plausible (4 to 359 ml).
+
+Set before the runs: the three frozen encoders as above (V-JEPA 2 and
+2.1 with three windows, CT-FM), each beside run E, their patient rows
+read together by one `clinical` run with seed 0. The CT-FM run that was
+under way was restarted for this; the two V-JEPA runs are repeated for
+their patient rows, their probe numbers above stand. Nothing is chosen
+on held-out patients, and no question or feature set is added after
+seeing them without saying so.

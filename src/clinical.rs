@@ -1,0 +1,370 @@
+//! `dicom-jepa clinical`: stage and survival from one row per patient.
+//!
+//! `probe --out dir` writes `dir/patients.tsv`: per patient the tumour's
+//! volume and, per encoder, the mean token over the body in the thorax and
+//! the mean token weighted by the tumour inside it. This command reads
+//! those rows beside a table of stage and survival (for NSCLC-Radiomics
+//! the collection's `Lung1.clinical` table) and fits one logistic
+//! regression per question and feature set. No image is read.
+//!
+//! Each question is scored twice: out of fold on the training patients
+//! (five folds, the penalty chosen inside each), and on the held-out
+//! patients with a fit on all training patients.
+
+use crate::eval::{auroc, bootstrap, fit_with_cv, interval, Rows, FOLDS, TUMOUR_ML};
+use crate::Options;
+use std::collections::BTreeMap;
+
+/// One patient of the clinical table.
+#[derive(Clone, Debug, PartialEq)]
+struct Case {
+    age: Option<f32>,
+    male: bool,
+    t: Option<u8>,
+    n: Option<u8>,
+    /// Overall stage as written: I, II, IIIa, IIIb.
+    stage: Option<String>,
+    /// Days of follow-up, and whether it ended with death.
+    days: Option<f64>,
+    dead: bool,
+}
+
+/// The table by patient id. Columns are found by name; `NA` and empty
+/// fields are missing.
+fn read_table(text: &str) -> Result<BTreeMap<String, Case>, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header: Vec<String> = lines.next().ok_or("the clinical table is empty")?.split(',').map(|h| h.trim().to_ascii_lowercase()).collect();
+    let column = |name: &str| header.iter().position(|h| h == name).ok_or(format!("the clinical table has no column {name}"));
+    let (id, age, t, n) = (column("patientid")?, column("age")?, column("clinical.t.stage")?, column("clinical.n.stage")?);
+    let (stage, gender, days, dead) = (column("overall.stage")?, column("gender")?, column("survival.time")?, column("deadstatus.event")?);
+    let mut out = BTreeMap::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let field = |at: usize| fields.get(at).copied().filter(|f| !f.is_empty() && !f.eq_ignore_ascii_case("na"));
+        let Some(patient) = field(id) else { continue };
+        out.insert(
+            patient.to_string(),
+            Case {
+                age: field(age).and_then(|v| v.parse().ok()),
+                male: field(gender).is_some_and(|g| g.eq_ignore_ascii_case("male")),
+                t: field(t).and_then(|v| v.parse().ok()),
+                n: field(n).and_then(|v| v.parse().ok()),
+                stage: field(stage).map(String::from),
+                days: field(days).and_then(|v| v.parse().ok()),
+                dead: field(dead).and_then(|v| v.parse::<f64>().ok()).is_some_and(|v| v > 0.0),
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Days counted as two years.
+const TWO_YEARS: f64 = 730.0;
+
+/// The questions: a name and the answer for one patient, if the table
+/// gives one.
+fn questions() -> Vec<(&'static str, fn(&Case) -> Option<bool>)> {
+    vec![
+        ("dead within two years (against alive at two years)", |c| match (c.days?, c.dead) {
+            (days, true) if days < TWO_YEARS => Some(true),
+            (days, _) if days >= TWO_YEARS => Some(false),
+            _ => None,
+        }),
+        ("overall stage III (against I and II)", |c| {
+            let stage = c.stage.as_ref()?.to_ascii_uppercase();
+            Some(stage.starts_with("III"))
+        }),
+        ("T3 or T4 (against T1 and T2)", |c| match c.t? {
+            1 | 2 => Some(false),
+            3 | 4 => Some(true),
+            _ => None,
+        }),
+        ("lymph nodes involved, N1 to N3 (against N0)", |c| match c.n? {
+            0 => Some(false),
+            1..=3 => Some(true),
+            _ => None,
+        }),
+    ]
+}
+
+/// Harrell's concordance of a risk score with survival: over the pairs in
+/// which one patient is known to have died before the other's follow-up
+/// ended, the share in which that patient has the higher score; ties count
+/// half.
+fn concordance(scores: &[f64], days: &[f64], dead: &[bool]) -> f64 {
+    let (mut concordant, mut all) = (0f64, 0f64);
+    for i in 0..scores.len() {
+        if !dead[i] {
+            continue;
+        }
+        for j in 0..scores.len() {
+            if days[i] < days[j] {
+                all += 1.0;
+                concordant += match scores[i].total_cmp(&scores[j]) {
+                    std::cmp::Ordering::Greater => 1.0,
+                    std::cmp::Ordering::Equal => 0.5,
+                    std::cmp::Ordering::Less => 0.0,
+                };
+            }
+        }
+    }
+    if all == 0.0 {
+        f64::NAN
+    } else {
+        concordant / all
+    }
+}
+
+/// What `probe --out` wrote: which patients are held out, and per key the
+/// row of each patient. Keys keep the order they first appear in.
+#[derive(Default)]
+struct Described {
+    held_out: BTreeMap<String, bool>,
+    keys: Vec<String>,
+    rows: BTreeMap<String, BTreeMap<String, Vec<f32>>>,
+}
+
+impl Described {
+    /// Add the lines of one file; a key already read keeps its rows.
+    fn read(&mut self, text: &str) -> Result<(), String> {
+        let known: Vec<String> = self.keys.clone();
+        for (number, line) in text.lines().enumerate() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [patient, side, key, values] = fields.as_slice() else {
+                return Err(format!("line {}: four tab-separated fields expected", number + 1));
+            };
+            let held = match *side {
+                "train" => false,
+                "held out" => true,
+                other => return Err(format!("line {}: side {other:?}", number + 1)),
+            };
+            if self.held_out.insert(patient.to_string(), held).is_some_and(|before| before != held) {
+                return Err(format!("{patient} is held out in one file and not in another"));
+            }
+            if known.iter().any(|k| k == key) {
+                continue;
+            }
+            let row: Vec<f32> = values
+                .split(' ')
+                .map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()))
+                .collect::<Option<_>>()
+                .ok_or(format!("line {}: not a row of numbers", number + 1))?;
+            if !self.keys.iter().any(|k| k == key) {
+                self.keys.push(key.to_string());
+            }
+            self.rows.entry(key.to_string()).or_default().insert(patient.to_string(), row);
+        }
+        Ok(())
+    }
+}
+
+/// Scores of the rows `test` from a fit on the rows `train`.
+fn fit_and_score(x: &Rows, labels: &[bool], train: &[usize], test: &[usize]) -> (Vec<f64>, f32) {
+    let mut inside = Rows::new(x.width);
+    for i in train {
+        inside.data.extend_from_slice(x.row(*i));
+    }
+    let truth: Vec<bool> = train.iter().map(|i| labels[*i]).collect();
+    let ids: Vec<usize> = (0..train.len()).collect();
+    let (model, penalty, _) = fit_with_cv(&inside, &truth, &ids);
+    (test.iter().map(|i| model.score(x.row(*i))).collect(), penalty)
+}
+
+pub fn clinical_command(options: Options) -> Result<(), String> {
+    let table_path = options.clinical.as_deref().ok_or("clinical needs --clinical table.csv, stage and survival per patient")?;
+    let table = read_table(&std::fs::read_to_string(table_path).map_err(|e| format!("{table_path}: {e}"))?)?;
+    if options.study.is_empty() {
+        return Err("clinical needs the patients.tsv files written by probe --out, joined by commas".into());
+    }
+    let mut described = Described::default();
+    for path in options.study.split(',') {
+        described.read(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)?;
+    }
+    let volumes = described.rows.get(TUMOUR_ML).ok_or("the patient rows hold no tumour volume")?;
+    // Patients with every row and a line in the table; training first.
+    let mut patients: Vec<&String> = described
+        .held_out
+        .keys()
+        .filter(|p| table.contains_key(*p) && described.keys.iter().all(|k| described.rows[k].contains_key(*p)))
+        .collect();
+    patients.sort_by_key(|p| (described.held_out[*p], (*p).clone()));
+    let held: Vec<bool> = patients.iter().map(|p| described.held_out[*p]).collect();
+    let cases: Vec<&Case> = patients.iter().map(|p| &table[*p]).collect();
+    let train_count = held.iter().filter(|h| !**h).count();
+    println!(
+        "clinical    {} patients with rows and a line in {table_path}: {train_count} for fitting, {} held out",
+        patients.len(),
+        patients.len() - train_count
+    );
+    if train_count < 2 * FOLDS || train_count == patients.len() {
+        return Err("too few patients on one side".into());
+    }
+
+    // Age is missing for some: the mean of the training patients, and a
+    // column that says so.
+    let ages: Vec<f32> = cases.iter().zip(&held).filter(|(_, h)| !**h).filter_map(|(c, _)| c.age).collect();
+    let mean_age = ages.iter().sum::<f32>() / ages.len().max(1) as f32;
+    let mut sets: Vec<(String, Rows)> = Vec::new();
+    let mut person = Rows::new(3);
+    let mut volume = Rows::new(1);
+    for (patient, case) in patients.iter().zip(&cases) {
+        person.data.extend([case.age.unwrap_or(mean_age), case.age.is_none() as u8 as f32, case.male as u8 as f32]);
+        volume.data.push((1.0 + volumes[*patient][0]).ln());
+    }
+    sets.push(("age and sex".into(), person.clone()));
+    sets.push(("tumour volume (log)".into(), volume.clone()));
+    sets.push(("tumour volume, age and sex".into(), volume.beside(&person)));
+    const REFERENCE: usize = 2;
+    for key in described.keys.iter().filter(|k| *k != TUMOUR_ML) {
+        let width = described.rows[key].values().next().map_or(0, Vec::len);
+        let mut rows = Rows::new(width);
+        for patient in &patients {
+            let row = &described.rows[key][*patient];
+            if row.len() != width {
+                return Err(format!("{key}: rows of different widths"));
+            }
+            rows.data.extend_from_slice(row);
+        }
+        sets.push((key.clone(), rows));
+    }
+    println!("rows        thorax: the mean token over the body in clips that overlap the lungs;");
+    println!("            tumour: the mean token weighted by the voxels of the segment GTV-1 inside it");
+    println!("protocol    logistic regression; penalty by {FOLDS}-fold cross-validation inside the patients fitted on;");
+    println!("            out of fold: each training patient scored by a fit on the other four fifths;");
+    println!("            held out: scored by a fit on all training patients; intervals from resampling patients");
+
+    let seed = options.seed;
+    for (name, answer) in questions() {
+        let rows: Vec<usize> = (0..patients.len()).filter(|i| answer(cases[*i]).is_some()).collect();
+        let labels: Vec<bool> = (0..patients.len()).map(|i| answer(cases[i]).unwrap_or(false)).collect();
+        let train: Vec<usize> = rows.iter().copied().filter(|i| !held[*i]).collect();
+        let test: Vec<usize> = rows.iter().copied().filter(|i| held[*i]).collect();
+        let yes = |rows: &[usize]| rows.iter().filter(|i| labels[**i]).count();
+        println!("{name}");
+        println!("  training patients: {} of {} yes; held out: {} of {} yes", yes(&train), train.len(), yes(&test), test.len());
+        let survival = name.starts_with("dead");
+        let truth = |rows: &[usize]| -> Vec<bool> { rows.iter().map(|i| labels[*i]).collect() };
+        let (train_truth, test_truth) = (truth(&train), truth(&test));
+        let days = |rows: &[usize]| -> Vec<f64> { rows.iter().map(|i| cases[*i].days.unwrap_or(0.0)).collect() };
+        let dead = |rows: &[usize]| -> Vec<bool> { rows.iter().map(|i| cases[*i].dead).collect() };
+        let (train_ids, test_ids): (Vec<usize>, Vec<usize>) = ((0..train.len()).collect(), (0..test.len()).collect());
+
+        // Per set: scores out of fold and held out.
+        let mut scored: Vec<(Vec<f64>, Vec<f64>, f32)> = Vec::new();
+        for (_, x) in &sets {
+            let mut out_of_fold = vec![0f64; train.len()];
+            for fold in 0..FOLDS {
+                let inside: Vec<usize> = (0..train.len()).filter(|i| i % FOLDS != fold).map(|i| train[i]).collect();
+                let outside: Vec<usize> = (0..train.len()).filter(|i| i % FOLDS == fold).collect();
+                let rows: Vec<usize> = outside.iter().map(|i| train[*i]).collect();
+                let (scores, _) = fit_and_score(x, &labels, &inside, &rows);
+                for (at, score) in outside.iter().zip(scores) {
+                    out_of_fold[*at] = score;
+                }
+            }
+            let (scores, penalty) = fit_and_score(x, &labels, &train, &test);
+            scored.push((out_of_fold, scores, penalty));
+        }
+
+        let (train_days, test_days, train_dead, test_dead) = (days(&train), days(&test), dead(&train), dead(&test));
+        type Metric<'a> = Box<dyn Fn(&[f64], &[usize], bool) -> f64 + 'a>;
+        let pick = |values: &[f64], rows: &[usize]| -> Vec<f64> { rows.iter().map(|i| values[*i]).collect() };
+        let mut metrics: Vec<(&str, Metric)> = vec![(
+            "AUROC",
+            Box::new(|scores, rows, held_out| {
+                let truth = if held_out { &test_truth } else { &train_truth };
+                auroc(&pick(scores, rows), &rows.iter().map(|i| truth[*i]).collect::<Vec<_>>())
+            }),
+        )];
+        if survival {
+            metrics.push((
+                "concordance of the same scores with the time of death",
+                Box::new(|scores, rows, held_out| {
+                    let (days, dead) = if held_out { (&test_days, &test_dead) } else { (&train_days, &train_dead) };
+                    concordance(&pick(scores, rows), &pick(days, rows), &rows.iter().map(|i| dead[*i]).collect::<Vec<_>>())
+                }),
+            ));
+        }
+        for (metric_name, metric) in &metrics {
+            println!("  {metric_name}");
+            println!("  {:<42}{:>8}   {:<24}{}", "features", "penalty", "out of fold", "held out");
+            let mut resamples: Vec<[Vec<f64>; 2]> = Vec::new();
+            for ((set, _), (out_of_fold, scores, penalty)) in sets.iter().zip(&scored) {
+                let a = bootstrap(&train_ids, 1000, seed, &|rows| metric(out_of_fold, rows, false));
+                let b = bootstrap(&test_ids, 1000, seed, &|rows| metric(scores, rows, true));
+                let ((alo, ahi), (blo, bhi)) = (interval(&a), interval(&b));
+                println!(
+                    "  {set:<42}{penalty:>8}   {:<24}{}",
+                    format!("{:.3} [{alo:.2}, {ahi:.2}]", metric(out_of_fold, &train_ids, false)),
+                    format!("{:.3} [{blo:.2}, {bhi:.2}]", metric(scores, &test_ids, true))
+                );
+                resamples.push([a, b]);
+            }
+            println!("  minus {}:", sets[REFERENCE].0);
+            for (at, (set, _)) in sets.iter().enumerate().filter(|(at, _)| *at != REFERENCE) {
+                let mut columns = Vec::new();
+                for side in 0..2 {
+                    let whole = match side {
+                        0 => metric(&scored[at].0, &train_ids, false) - metric(&scored[REFERENCE].0, &train_ids, false),
+                        _ => metric(&scored[at].1, &test_ids, true) - metric(&scored[REFERENCE].1, &test_ids, true),
+                    };
+                    let differences: Vec<f64> = resamples[at][side].iter().zip(&resamples[REFERENCE][side]).map(|(a, b)| a - b).collect();
+                    let (lo, hi) = interval(&differences);
+                    columns.push(format!("{whole:+.3} [{lo:+.2}, {hi:+.2}]"));
+                }
+                println!("  {set:<42}{:>8}   {:<24}{}", "", columns[0], columns[1]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_is_read_by_column_name_and_answers_the_questions() {
+        let text = "PatientID,age,clinical.T.Stage,Clinical.N.Stage,Clinical.M.Stage,Overall.Stage,Histology,gender,Survival.time,deadstatus.event\n\
+                    A,78.5,2,3,0,IIIb,large cell,male,2165,1\n\
+                    B,NA,4,0,0,I,nos,female,155, 1\n\
+                    C,60,5,4,0,NA,NA,male,300,0\n";
+        let table = read_table(text).unwrap();
+        assert_eq!(table.len(), 3);
+        assert_eq!(table["A"], Case { age: Some(78.5), male: true, t: Some(2), n: Some(3), stage: Some("IIIb".into()), days: Some(2165.0), dead: true });
+        assert_eq!(table["B"].age, None);
+        assert!(table["B"].dead && !table["B"].male);
+        let answers = |name: &str| -> Vec<Option<bool>> { questions().iter().map(|(_, answer)| answer(&table[name])).collect() };
+        // A lived past two years and died later; B died early; C left
+        // follow-up alive before two years and has values outside the scale.
+        assert_eq!(answers("A"), [Some(false), Some(true), Some(false), Some(true)]);
+        assert_eq!(answers("B"), [Some(true), Some(false), Some(true), Some(false)]);
+        assert_eq!(answers("C"), [None, None, None, None]);
+    }
+
+    #[test]
+    fn concordance_counts_the_pairs_death_orders() {
+        // Deaths at 10 and 20 days, one patient alive at 15, one at 30.
+        let (days, dead) = ([10.0, 20.0, 15.0, 30.0], [true, true, false, false]);
+        // Pairs: 10 before 20, 15 and 30; 20 before 30. The patient alive
+        // at 15 is not known to outlive the death at 20.
+        assert_eq!(concordance(&[4.0, 3.0, 2.0, 1.0], &days, &dead), 1.0);
+        assert_eq!(concordance(&[1.0, 2.0, 3.0, 4.0], &days, &dead), 0.0);
+        assert_eq!(concordance(&[1.0, 1.0, 1.0, 1.0], &days, &dead), 0.5);
+        assert_eq!(concordance(&[4.0, 1.0, 2.0, 3.0], &days, &dead), 0.75);
+        assert!(concordance(&[1.0, 2.0], &[5.0, 6.0], &[false, false]).is_nan());
+    }
+
+    #[test]
+    fn patient_rows_are_read_once_per_key() {
+        let mut described = Described::default();
+        described.read("A\ttrain\ttumour volume, ml\t12.5\nA\ttrain\tm: thorax\t1 2\nB\theld out\tm: thorax\t3 4\n").unwrap();
+        described.read("A\ttrain\tm: thorax\t9 9\nA\ttrain\tv: tumour\t5\n").unwrap();
+        assert_eq!(described.keys, ["tumour volume, ml", "m: thorax", "v: tumour"]);
+        assert_eq!(described.rows["m: thorax"]["A"], [1.0, 2.0]);
+        assert_eq!(described.rows["v: tumour"]["A"], [5.0]);
+        assert!(described.held_out["B"] && !described.held_out["A"]);
+        assert!(described.read("B\ttrain\tx\t1\n").is_err());
+        assert!(described.read("A\ttrain\ty\tone\n").is_err());
+    }
+}

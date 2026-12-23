@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod adapt;
+mod clinical;
 mod ctfm;
 mod eval;
 mod fetch;
@@ -55,7 +56,10 @@ const USAGE: &str = "usage:
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
                     [--ctfm file.safetensors]   CT-FM in place of V-JEPA (align and probe)
+                    [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
+  dicom-jepa clinical <patients.tsv[,more.tsv]> --clinical table.csv [--seed S]
+                    stage and survival from the patient rows of `probe --out`; no images are read
   dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
                     [--scores dir/token-scores.tsv] [--only scan,windows,mask,heat,similar,match] [--colours ffcc33,8ab4f8]
                     diagnostic pictures: the scan, the windows, the hidden block, each encoder's spectrum,
@@ -107,6 +111,8 @@ struct Options {
     /// `frames`: where the pictures go, and which patient folders to show.
     out: Option<String>,
     patients: Vec<String>,
+    /// `clinical`: the table of stage and survival per patient.
+    clinical: Option<String>,
     /// `frames`: token scores written by `probe --out`.
     scores: Option<String>,
     /// `frames`: the pictures to make; empty for all.
@@ -170,6 +176,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         only: Vec::new(),
         colours: Vec::new(),
         patients: Vec::new(),
+        clinical: None,
         vjepa_lora: None,
         lora_blocks: 8,
         lora_rank: 8,
@@ -235,6 +242,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .collect::<Option<_>>()
                     .ok_or("--colours needs colours like ffcc33,8ab4f8")?
             }
+            "--clinical" => out.clinical = Some(value.clone()),
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--context-weight" => out.context_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--context-weight needs a number, 0 or more")?,
@@ -548,6 +556,7 @@ fn main() {
         Some("frames") => parse(&args[1..]).and_then(frames::frames_command),
         Some("align") => parse(&args[1..]).and_then(eval::align_command),
         Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
+        Some("clinical") => parse(&args[1..]).and_then(clinical::clinical_command),
         Some("fetch") => fetch::fetch_command(&args[1..]),
         _ => Err(format!("{USAGE}\n{}", fetch::USAGE.trim_start_matches("usage:\n"))),
     };

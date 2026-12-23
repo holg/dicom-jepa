@@ -214,7 +214,7 @@ fn pairs(scores: &[f64], labels: &[bool]) -> (f64, f64) {
 
 /// Area under the ROC curve: the chance that a positive scores above a
 /// negative.
-fn auroc(scores: &[f64], labels: &[bool]) -> f64 {
+pub(crate) fn auroc(scores: &[f64], labels: &[bool]) -> f64 {
     let (concordant, all) = pairs(scores, labels);
     if all == 0.0 {
         f64::NAN
@@ -355,7 +355,27 @@ impl Big {
     }
 }
 
+/// The key of a patient's tumour volume in `patients.tsv`.
+pub(crate) const TUMOUR_ML: &str = "tumour volume, ml";
+
+/// The mean of `rows` (`width` values each) with one weight per row; none
+/// if the weights are all zero.
+fn weighted_mean(rows: &[f32], width: usize, weights: &[f32]) -> Option<Vec<f32>> {
+    let total: f64 = weights.iter().map(|w| *w as f64).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut mean = vec![0f64; width];
+    for (row, weight) in rows.chunks_exact(width).zip(weights).filter(|(_, w)| **w > 0.0) {
+        for (m, v) in mean.iter_mut().zip(row) {
+            *m += *v as f64 * *weight as f64 / total;
+        }
+    }
+    Some(mean.iter().map(|m| *m as f32).collect())
+}
+
 /// Rows on the fine grid (`layers * FINE * FINE` of `width`) averaged onto
+
 /// the MiniJepa3D token grid: 2 x 2 bricks in plane become one token.
 fn halved(rows: &[f32], width: usize) -> Vec<f32> {
     let layers = rows.len() / (FINE * FINE * width);
@@ -529,26 +549,26 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
 
 /// Feature rows of one width.
 #[derive(Clone)]
-struct Rows {
-    width: usize,
-    data: Vec<f32>,
+pub(crate) struct Rows {
+    pub(crate) width: usize,
+    pub(crate) data: Vec<f32>,
 }
 
 impl Rows {
-    fn new(width: usize) -> Rows {
+    pub(crate) fn new(width: usize) -> Rows {
         Rows { width, data: Vec::new() }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.data.len() / self.width
     }
 
-    fn row(&self, i: usize) -> &[f32] {
+    pub(crate) fn row(&self, i: usize) -> &[f32] {
         &self.data[i * self.width..(i + 1) * self.width]
     }
 
     /// Each row of `self` followed by the same row of `other`.
-    fn beside(&self, other: &Rows) -> Rows {
+    pub(crate) fn beside(&self, other: &Rows) -> Rows {
         let mut out = Rows::new(self.width + other.width);
         for i in 0..self.len() {
             out.data.extend_from_slice(self.row(i));
@@ -559,7 +579,7 @@ impl Rows {
 }
 
 /// A fitted logistic regression with the standardisation it was fitted on.
-struct Fit {
+pub(crate) struct Fit {
     mean: Vec<f32>,
     scale: Vec<f32>,
     weights: Vec<f32>,
@@ -567,7 +587,7 @@ struct Fit {
 }
 
 impl Fit {
-    fn score(&self, row: &[f32]) -> f64 {
+    pub(crate) fn score(&self, row: &[f32]) -> f64 {
         let mut sum = self.bias;
         for j in 0..row.len() {
             sum += self.weights[j] * (row[j] - self.mean[j]) * self.scale[j];
@@ -633,13 +653,13 @@ fn fit(x: &Rows, labels: &[bool], on: &[usize], l2: f32) -> Fit {
     Fit { mean, scale, weights: w, bias }
 }
 
-const PENALTIES: [f32; 7] = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0];
-const FOLDS: usize = 5;
+pub(crate) const PENALTIES: [f32; 7] = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0];
+pub(crate) const FOLDS: usize = 5;
 
 /// Choose the penalty by cross-validation over folds of whole patients,
 /// then fit on all rows. Returns the fit, the penalty and its mean
 /// cross-validated AUROC.
-fn fit_with_cv(x: &Rows, labels: &[bool], patient: &[usize]) -> (Fit, f32, f64) {
+pub(crate) fn fit_with_cv(x: &Rows, labels: &[bool], patient: &[usize]) -> (Fit, f32, f64) {
     let mut ids: Vec<usize> = patient.to_vec();
     ids.sort_unstable();
     ids.dedup();
@@ -683,7 +703,7 @@ fn fit_with_cv(x: &Rows, labels: &[bool], patient: &[usize]) -> (Fit, f32, f64) 
 /// resample is the row indices of the drawn patients, repeats included.
 /// The same seed draws the same patients, so two metrics can be compared
 /// resample by resample.
-fn bootstrap(patient: &[usize], count: usize, seed: u64, metric: &dyn Fn(&[usize]) -> f64) -> Vec<f64> {
+pub(crate) fn bootstrap(patient: &[usize], count: usize, seed: u64, metric: &dyn Fn(&[usize]) -> f64) -> Vec<f64> {
     let mut ids: Vec<usize> = patient.to_vec();
     ids.sort_unstable();
     ids.dedup();
@@ -704,7 +724,7 @@ fn bootstrap(patient: &[usize], count: usize, seed: u64, metric: &dyn Fn(&[usize
 }
 
 /// The 2.5th and 97.5th percentile of the finite values.
-fn interval(values: &[f64]) -> (f64, f64) {
+pub(crate) fn interval(values: &[f64]) -> (f64, f64) {
     let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.is_empty() {
         return (f64::NAN, f64::NAN);
@@ -1153,6 +1173,8 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let mut fine = [Table::new(&[6, 8, wide]), Table::new(&[6, 8, wide])];
     let mut fine_rng = Rng(seed.max(1) ^ 0xF17E_6A1D);
     let mut fine_voxels = 0usize;
+    // One line per patient and descriptor, for `clinical`.
+    let mut described = String::new();
     let mut skipped = Vec::new();
     let mut rng = Rng(seed.max(1) ^ 0x70CE_4A11);
     let (mut clip_count, mut slab_count) = (0usize, 0usize);
@@ -1207,8 +1229,50 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 clip_features.push(pooled(&vjepa_tokens, count, wide));
             }
 
+            // The patient as one row per encoder, for `clinical`: the mean
+            // token over the body in clips that overlap the lungs, and the
+            // mean token weighted by the voxels of tumour inside it.
+            {
+                let mut body = vec![0f32; cuts.len() * count];
+                let mut mass = vec![0f32; cuts.len() * count];
+                for (index, cut) in cuts.iter().enumerate() {
+                    let thorax = lungs.as_ref().is_some_and(|l| cut.start < l.end && l.start < cut.end);
+                    for token in 0..count {
+                        let (d, cell) = (token / per_slice, token % per_slice);
+                        let (mut tumour, mut mean) = (0u32, 0f32);
+                        for kt in 0..c.tubelet {
+                            let slice = cut.start + d * c.tubelet + kt;
+                            tumour += blocks[slice * per_slice + cell];
+                            mean += patient.coarse[(slice * per_slice + cell) * 2] / c.tubelet as f32;
+                        }
+                        body[index * count + token] = (thorax && mean > BODY_HU) as u8 as f32;
+                        mass[index * count + token] = tumour as f32;
+                    }
+                }
+                let side_name = ["train", "held out"][side];
+                let voxels: u64 = blocks.iter().map(|b| *b as u64).sum();
+                let ml = voxels as f64 * patient.pixel_area * patient.step / 1000.0;
+                described.push_str(&format!("{name}\t{side_name}\t{TUMOUR_ML}\t{ml:.3}\n"));
+                let mut sets = vec![
+                    (token_names[2].as_str(), &random_tokens, c.width),
+                    (token_names[3].as_str(), &trained_tokens, c.width),
+                ];
+                if vjepa.is_some() {
+                    sets.push((vjepa_name, &vjepa_tokens, wide));
+                }
+                for (set, rows, width) in sets {
+                    for (pooling, weights) in [("thorax", &body), ("tumour", &mass)] {
+                        if let Some(mean) = weighted_mean(rows, width, weights) {
+                            let values: Vec<String> = mean.iter().map(|v| v.to_string()).collect();
+                            described.push_str(&format!("{name}\t{side_name}\t{set}: {pooling}\t{}\n", values.join(" ")));
+                        }
+                    }
+                }
+            }
+
             for (index, cut) in cuts.iter().enumerate() {
                 let h = height(cut, depth) as f32;
+
                 let thorax = lungs.as_ref().is_some_and(|l| cut.start < l.end && l.start < cut.end);
                 let touched = blocks[cut.start * per_slice..cut.end * per_slice].iter().any(|b| *b > 0);
                 let clip_id = clip_count;
@@ -1497,7 +1561,15 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         println!("scores      {lines} held-out tokens of {} written to {path}", options.patients.join(", "));
     }
 
+    if let Some(out) = &options.out {
+        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+        let path = format!("{out}/patients.tsv");
+        std::fs::write(&path, &described).map_err(|e| format!("{path}: {e}"))?;
+        println!("patients    one row per patient and encoder, for `clinical`: {path}");
+    }
+
     let per_patient = options.out.as_ref().map(|out| format!("{out}/brick-dice.tsv"));
+
     volume_report("bricks", &token_names, &tokens_train, &tokens_test, &fits, brick_voxels, &names, per_patient, seed)?;
 
     // Clip scores from token scores: the best token, and the best eight.
