@@ -1185,3 +1185,39 @@ interval excluding zero; the tumour row matches volume on T stage, the
 thorax row is the better one for nodes (+0.05 [-0.02, +0.13] out of
 fold, -0.06 held out). V-JEPA 2.1's patient rows are still being
 computed.
+
+## 2026-12-23 · Stage and survival, all three encoders: still nothing above volume, age and sex
+
+The planned reading: the patient rows of frozen V-JEPA 2, V-JEPA 2.1 and
+CT-FM read together; 335 patients to fit, 80 held out. The rows of the
+earlier two readings come out the same.
+
+AUROC, out of fold on training patients / on the 80 held out:
+
+| | Dead within 2 years | Stage III | T3 or T4 | Nodes involved |
+|---|---|---|---|---|
+| Volume, age and sex (reference) | 0.64 / 0.55 | 0.74 / 0.65 | 0.72 / 0.70 | 0.63 / 0.59 |
+| V-JEPA 2: thorax | 0.53 / 0.54 | 0.72 / 0.71 | 0.53 / 0.56 | 0.68 / 0.61 |
+| V-JEPA 2: tumour | 0.61 / 0.56 | 0.71 / 0.71 | 0.73 / 0.70 | 0.58 / 0.54 |
+| V-JEPA 2.1: thorax | 0.51 / 0.66 | 0.72 / 0.68 | 0.56 / 0.60 | 0.69 / 0.64 |
+| V-JEPA 2.1: tumour | 0.61 / 0.55 | 0.74 / 0.72 | 0.77 / 0.74 | 0.61 / 0.52 |
+| CT-FM: thorax | 0.59 / 0.58 | 0.76 / 0.62 | 0.53 / 0.63 | 0.68 / 0.53 |
+| CT-FM: tumour | 0.62 / 0.48 | 0.71 / 0.60 | 0.73 / 0.67 | 0.56 / 0.46 |
+
+- No row of any encoder is above the reference with an interval that
+  excludes zero, on any question, in either column.
+- The nearest: V-JEPA 2.1's tumour row on T stage, +0.05 [-0.01, +0.11]
+  out of fold and +0.04 [-0.08, +0.17] held out; and the thorax rows of
+  all three on nodes, +0.05 to +0.06 out of fold with intervals from
+  about -0.02 to +0.13. Three encoders agreeing on nodes is a hint, not
+  a result.
+- V-JEPA 2.1's thorax row on survival reads 0.66 held out and 0.51 out
+  of fold. The two columns disagree, the held-out interval is [0.54,
+  0.77], and it is one of 24 encoder cells: taken as chance.
+- Survival: no encoder row reaches the reference out of fold; the
+  tumour rows are 0.61 to 0.62 against 0.64, the thorax rows lower.
+
+So on this cohort, with one mean row per patient and a linear fit, the
+frozen encoders carry about what the tumour's volume carries and no more.
+What would test them harder is named, not done: a fit on the tokens
+instead of their mean, a Cox model on survival time, more patients.
