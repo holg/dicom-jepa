@@ -1135,3 +1135,53 @@ with the time of death: reference 0.59 / 0.55, V-JEPA 2 tumour row
 - Limits: a mean of tokens and a linear fit on 335 patients with up to
   1024 columns; and survival in this cohort is hard for every published
   method (radiomics signatures report a concordance near 0.6 to 0.65).
+
+## 2026-12-23 · Frozen CT-FM on the probe: level with V-JEPA 2, behind V-JEPA 2.1 on the tumour
+
+Frozen CT-FM beside run E, as set up above; 336 patients to fit, 80 held
+out; features took 4 h 48 min. V-JEPA with three windows for comparison,
+each from its own run.
+
+| | V-JEPA 2 | V-JEPA 2.1 | CT-FM |
+|---|---|---|---|
+| Clips, all: tumour touches the clip | 0.87 | 0.85 | 0.83 [0.79, 0.87] |
+| Clips over the lungs | 0.79 | 0.77 | 0.76 [0.70, 0.80] |
+| Tokens: tumour fills the token | 0.96 | 0.97 | 0.96 [0.93, 0.97] |
+| Tokens, same slab only | 0.96 | 0.98 | 0.96 [0.93, 0.98] |
+| Tokens minus position | +0.09 | +0.10 | +0.08 [0.06, 0.11] |
+| Clips from the best 8 tokens | 0.80 | 0.82 | 0.75 [0.71, 0.79] |
+| Token-grid Dice (ceiling 0.29) | 0.13 | 0.15 | 0.12 [0.08, 0.16] |
+| Token-grid average precision | 0.54 | 0.64 | 0.47 [0.39, 0.56] |
+| Fine bricks: AUROC | 0.96 | 0.98 | 0.96 [0.95, 0.98] |
+| Fine-brick Dice (ceiling 0.52) | 0.20 | 0.26 | 0.18 [0.14, 0.22] |
+| Fine-brick average precision | 0.39 | 0.53 | 0.37 [0.31, 0.44] |
+
+- The question this run was for: a 3-D CNN pretrained on 148,000 CTs
+  does not beat a frozen video model on this benchmark. On every tumour
+  line CT-FM is level with V-JEPA 2 or a little below, and below
+  V-JEPA 2.1. No paired differences across runs were computed; against
+  V-JEPA 2.1 the fine-brick Dice intervals just touch (0.22 and 0.22).
+- It is ahead only on matching anatomy (27 mm against 30 mm, above).
+- CT-FM as a clip feature is no better than the clip's height: +0.00
+  [-0.03, +0.03].
+- How CT-FM was read may cost it: its levels at strides 4, 8 and 16 are
+  averaged onto the bricks, and a linear probe sees 896 columns of
+  rectified activations. Its native use is a decoder on all five levels.
+  This is a comparison of frozen features under one linear probe, not of
+  what each model can do fine-tuned.
+- The pretraining caveat points the other way and did not help it here.
+
+Stage and survival with CT-FM's rows (AUROC out of fold / held out; the
+reference is tumour volume, age and sex):
+
+| | Dead within 2 years | Stage III | T3 or T4 | Nodes involved |
+|---|---|---|---|---|
+| Reference | 0.64 / 0.55 | 0.74 / 0.65 | 0.72 / 0.70 | 0.63 / 0.59 |
+| CT-FM: thorax | 0.59 / 0.58 | 0.76 / 0.62 | 0.53 / 0.63 | 0.68 / 0.53 |
+| CT-FM: tumour | 0.62 / 0.48 | 0.71 / 0.60 | 0.73 / 0.67 | 0.56 / 0.46 |
+
+The same picture as for V-JEPA 2: no row above the reference with an
+interval excluding zero; the tumour row matches volume on T stage, the
+thorax row is the better one for nodes (+0.05 [-0.02, +0.13] out of
+fold, -0.06 held out). V-JEPA 2.1's patient rows are still being
+computed.

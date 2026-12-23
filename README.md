@@ -70,6 +70,9 @@ cargo run --release -- train  samples/idc/nsclc_radiomics --hold-out 16 --steps 
 cargo run --release -- align  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors
 cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 16 --mini tmp/runs/enc.safetensors \
     --vjepa tmp/weights/vjepa2-vitl-fpc64-256.safetensors
+cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 80 --mini tmp/runs/enc.safetensors \
+    --ctfm tmp/weights/ct-fm-feature-extractor.safetensors --out tmp/runs/ctfm   # CT-FM; also writes patients.tsv
+cargo run --release -- clinical tmp/runs/ctfm/patients.tsv --clinical lung1-clinical.csv   # stage and survival
 cargo run --release -- adapt  samples/idc/nsclc_radiomics --hold-out 80 --steps 600 --batch 4 \
     --vjepa-windows soft+lung+bone --save tmp/runs/lora.safetensors      # V-JEPA 2 with adapters, see below
 cargo test --release -- --ignored reference                 # the V-JEPA 2 port against reference values
@@ -99,7 +102,7 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
 - Matching anatomy between held-out patients: 75 mm median error at
   random initialisation, 42 mm with the variance term, 36 mm with SADL,
   33 mm with frozen V-JEPA 2 (30 mm when it gets three HU windows as
-  colours), 30 mm with frozen V-JEPA 2.1.
+  colours), 30 mm with frozen V-JEPA 2.1, 27 mm with frozen CT-FM.
 - Linear probes for the tumour segmentation, AUROC on the 80 patients:
 
   | | 48 mm clips | Single tokens |
@@ -113,6 +116,32 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   | V-JEPA 2 ViT-L, frozen, three HU windows as colours | 0.87 | 0.96 |
   | V-JEPA 2.1 ViT-L, frozen | 0.84 | 0.97 |
   | V-JEPA 2.1 ViT-L, frozen, three HU windows as colours | 0.85 | 0.97 |
+  | CT-FM, frozen | 0.83 | 0.96 |
+
+- The three large frozen encoders side by side (V-JEPA with three HU
+  windows; CT-FM is a 3-D CNN pretrained on 148,000 CTs). Bricks are a
+  quarter of a token, about 6 x 30 x 30 mm; Dice is the tumour's volume
+  from thresholded brick scores, where the best any choice of whole
+  bricks can reach is 0.52:
+
+  | | V-JEPA 2 | V-JEPA 2.1 | CT-FM |
+  |---|---|---|---|
+  | Matching anatomy, median error | 30 mm | 30 mm | 27 mm |
+  | Tumour touches the 48 mm clip, AUROC | 0.87 | 0.85 | 0.83 |
+  | Tumour fills the token, AUROC | 0.96 | 0.97 | 0.96 |
+  | Tumour fills the brick, AUROC | 0.96 | 0.98 | 0.96 |
+  | Brick Dice | 0.20 | 0.26 | 0.18 |
+  | Brick average precision | 0.39 | 0.53 | 0.37 |
+
+  CT-FM matches anatomy best; V-JEPA 2.1 traces the tumour best. The
+  encoders were scored in separate runs, without paired differences, and
+  the NSCLC-Radiomics scans may have been among CT-FM's unlabelled
+  pretraining data. Position alone gives a brick Dice of 0.03.
+- Stage and survival from one row per patient (the mean token over the
+  thorax, or over the tumour): no encoder is better than tumour volume,
+  age and sex together on two-year survival, overall stage, T stage or
+  lymph nodes. A mean of tokens and a linear fit is a weak test, and 80
+  held-out patients leave wide intervals.
 
 - So: trained MiniJepa3D encoders are clearly better than random
   initialisation, none beats knowing the clip's height, and a frozen
