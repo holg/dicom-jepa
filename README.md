@@ -167,8 +167,15 @@ pretrained model. `--sadl-weight` adds the SADL penalty as in `train`.
 Only the target encoder's adapters are saved (about 1 MB); `align` and
 `probe` fold them into the weights with `--vjepa-lora`.
 
-On an Apple M2 Max a clip takes about 5 s and the run peaks near 15 GB.
-No result yet: see the timeline.
+On an Apple M2 Max a clip takes 1.5 to 5 s and the run peaks near 15 GB.
+
+Result, on the 80 held-out patients with three HU windows: no measurable
+change. 600 steps of 4 clips, with or without SADL, leave alignment at
+30 mm, the clip probe at 0.87 and the token probe at 0.96, the same as
+the frozen encoder, although the model's own loss on CT fell (0.555 to
+0.496 without SADL). This is a light adaptation, about 7 % of one pass
+over the training clips; it shows that this much does not help, not that
+adaptation cannot. Details in the timeline.
 
 ## What is verified, and what is not
 

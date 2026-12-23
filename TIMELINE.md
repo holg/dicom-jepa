@@ -766,3 +766,28 @@ training patients) with `--context-weight 0.5`, the value in Meta's
 configuration, not tuned. The head changes the random initialisation, so
 F and E differ in more than the loss; one seed each. The comparison is E:
 36 mm, clips 0.82, tokens 0.91, tokens above position +0.04.
+
+## 2026-12-23 · V-JEPA 2 with adapters: no measurable change
+
+Both runs as set above, 80 held-out patients, three HU windows.
+
+| | alignment | within 30 mm | rank corr. | clips | lung clips | tokens |
+|---|---|---|---|---|---|---|
+| frozen | 30 mm | 50.2 % | +0.88 | 0.865 [0.83, 0.89] | 0.785 | 0.961 [0.94, 0.98] |
+| adapters, SADL 0.01 | 30 mm | 51.5 % | +0.88 | 0.868 [0.84, 0.90] | 0.787 | 0.964 [0.95, 0.98] |
+| adapters, no SADL | 30 mm | 50.1 % | +0.87 | 0.867 [0.84, 0.89] | 0.786 | 0.964 [0.95, 0.98] |
+
+- Nothing moved. Every difference from the frozen encoder is a few
+  thousandths, far inside the intervals; no paired difference was
+  computed, and none of these is evidence of a gain.
+- The task itself did get easier for the model: the loss on training
+  clips fell from 0.555 to 0.496 without SADL (cosine between predictions
+  and targets 0.62 to 0.73) and to 0.535 with it (0.67). Predicting CT
+  better did not make the frozen features more useful to these two tests.
+- SADL did what it is built for and no more: the effective rank of one
+  clip's context tokens went from 27.6 to 34.7 with it and stayed at 27.8
+  without. V-JEPA 2 was not collapsed to begin with.
+- What this does and does not say: 2,400 clips with rank-8 adapters on
+  the last eight blocks is a light adaptation, about 7 % of one pass. It
+  does not show that adapting V-JEPA 2 to CT cannot help; it shows that
+  this much does not.
