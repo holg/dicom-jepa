@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod adapt;
+mod ctfm;
 mod eval;
 mod fetch;
 mod frames;
@@ -53,6 +54,7 @@ const USAGE: &str = "usage:
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
+                    [--ctfm file.safetensors]   CT-FM in place of V-JEPA (align and probe)
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
   dicom-jepa frames <folder of patient folders> --patients A,B,C --mini a.safetensors,b.safetensors --out dir
                     [--scores dir/token-scores.tsv] [--only scan,windows,mask,heat,similar,match] [--colours ffcc33,8ab4f8]
@@ -100,6 +102,8 @@ struct Options {
     mini: Option<String>,
     /// V-JEPA 2 weights, to include that encoder in `probe`.
     vjepa: Option<String>,
+    /// The CT-FM feature extractor, in place of `vjepa`.
+    ctfm: Option<String>,
     /// `frames`: where the pictures go, and which patient folders to show.
     out: Option<String>,
     patients: Vec<String>,
@@ -160,6 +164,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         save_every: None,
         mini: None,
         vjepa: None,
+        ctfm: None,
         out: None,
         scores: None,
         only: Vec::new(),
@@ -216,6 +221,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--save-every" => out.save_every = Some(positive()?),
             "--mini" => out.mini = Some(value.clone()),
             "--vjepa" => out.vjepa = Some(value.clone()),
+            "--ctfm" => out.ctfm = Some(value.clone()),
             "--out" => out.out = Some(value.clone()),
             "--scores" => out.scores = Some(value.clone()),
             "--only" => out.only = value.split(',').map(String::from).collect(),

@@ -865,3 +865,43 @@ Run F as set above: run E with `--context-weight 0.5`. 3,000 steps in
   initialisation, weights that only range from 1 to 0.53 on this small
   grid, and no deep supervision. This says the context loss with Meta's
   weight does not help this model in this setup, not more.
+
+## 2026-12-23 · CT-FM ported and checked; frozen runs set up
+
+No result on held-out patients yet.
+
+Every large encoder so far was trained on video. CT-FM (Pai et al.,
+arXiv:2501.09001, Apache-2.0) is the missing column: the encoder of a
+SegResNet, a 3-D residual CNN of 78 M parameters, pretrained with a
+contrastive task on 148,000 CT scans from the Imaging Data Commons.
+
+- `src/ctfm.rs` is a port of MONAI's `SegResEncoder`: five levels at
+  strides 1 to 16 with 32 to 512 channels, batch norms folded into one
+  scale and shift per channel. Checked against MONAI 1.6.2 with the
+  published weights on a synthetic volume: all five levels agree, largest
+  relative difference at the listed places 6e-5
+  ([fixture](fixtures/ct-fm.reference.txt)).
+- NSCLC-Radiomics is hosted on the Imaging Data Commons, so these 422
+  patients may have been among CT-FM's pretraining scans. Its pretraining
+  used no labels, but "held out" means less for this column than for the
+  others, and nothing here can check it.
+
+Set before the runs, and before any number of CT-FM on held-out patients
+was seen, except a smoke test on three of them (LUNG1-420 to 422: 24 mm,
+rank correlation +0.94 on 172 matches), after which nothing was changed:
+
+- Input as its model card says: HU from -1024 to 2048 mapped to 0..1,
+  one channel, the full 512 x 512 slices at their own spacing, slices
+  ordered from the feet up. No resampling to another spacing.
+- The same 16-slice clips as every other encoder, so CT-FM sees 48 mm at
+  a time like the others, although it could take a whole scan.
+- Matching clips between patients uses the mean of the deepest level
+  (512 values), the embedding its authors describe.
+- For the probes each brick (2 slices x 64 x 64 pixels, the MiniJepa3D
+  token) gets the mean over the brick of the levels at strides 4, 8 and
+  16, joined: 896 values. The deepest level has one layer per clip along
+  the slices, so the eight layers of bricks share it. A clip is the mean
+  of its bricks, as for the other encoders.
+- The comparison is frozen V-JEPA 2 with three windows (30 mm, +0.88,
+  clips 0.87, tokens 0.96) and frozen V-JEPA 2.1 (30 mm, +0.85, clips
+  0.84, tokens 0.97).

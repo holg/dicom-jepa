@@ -48,8 +48,10 @@ impl Checkpoint {
                 continue;
             }
             let dtype = value["dtype"].as_str().unwrap_or("");
+            // Counters such as a batch norm's `num_batches_tracked` are not
+            // floats and are not needed: left out, so reading one fails by name.
             if dtype != "F32" {
-                return Err(format!("{name}: dtype {dtype}, only F32 is read"));
+                continue;
             }
             let numbers = |key: &str| -> Result<Vec<u64>, String> {
                 value[key]

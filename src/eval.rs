@@ -289,7 +289,96 @@ fn alignment(patients: &[Vec<(f64, Vec<f32>)>], tolerance: f64, rng: &mut Rng) -
 
 /// V-JEPA 2 as `--vjepa` names it, with the adapters of `--vjepa-lora`
 /// folded into its weights. The adapters decide the input windows.
-fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<model::Encoder>, String> {
+/// A large frozen encoder beside MiniJepa3D: V-JEPA 2 or 2.1, or CT-FM.
+enum Big {
+    Vjepa(model::Encoder),
+    CtFm(crate::ctfm::Encoder),
+}
+
+impl Big {
+    fn family(&self) -> &'static str {
+        match self {
+            Big::Vjepa(e) => e.family(),
+            Big::CtFm(_) => "CT-FM",
+        }
+    }
+
+    /// Pixels per image side of its input.
+    fn image(&self) -> usize {
+        match self {
+            Big::Vjepa(e) => e.config.image,
+            Big::CtFm(_) => 512,
+        }
+    }
+
+    /// Width of one row of [`Big::tokens`].
+    fn wide(&self) -> usize {
+        match self {
+            Big::Vjepa(e) => e.config.hidden,
+            Big::CtFm(_) => crate::ctfm::WIDE,
+        }
+    }
+
+    /// The columns of a clip's mean row used to match clips: all of
+    /// V-JEPA's; of CT-FM the deepest level, its documented embedding.
+    fn matching(&self) -> Range<usize> {
+        match self {
+            Big::Vjepa(e) => 0..e.config.hidden,
+            Big::CtFm(_) => crate::ctfm::WIDE - crate::ctfm::DEEP[2]..crate::ctfm::WIDE,
+        }
+    }
+
+    /// One row per MiniJepa3D token (`layers * GRID * GRID`, tubelets of
+    /// `frames / layers` slices) of one clip. `head_first` says the clip's
+    /// slices run from the head down, which CT-FM is given reversed.
+    fn tokens(&self, data: &[f32], frames: usize, layers: usize, head_chunk: usize, head_first: bool) -> Result<Vec<f32>, String> {
+        let values = match self {
+            Big::Vjepa(encoder) => {
+                let wide = encoder.config.hidden;
+                // 2 x 2 tokens in plane become one.
+                encoder
+                    .forward(data, frames, MEAN, STD, head_chunk)
+                    .reshape([layers, GRID, 2, GRID, 2, wide])
+                    .mean_dim(4)
+                    .mean_dim(2)
+                    .reshape([layers * GRID * GRID, wide])
+                    .into_data()
+                    .try_to_vec()
+                    .map_err(|e| format!("{e:?}"))?
+            }
+            Big::CtFm(encoder) => {
+                let side = self.image();
+                let per_layer = GRID * GRID * crate::ctfm::WIDE;
+                let reversed = |rows: &[f32], size: usize| -> Vec<f32> { rows.chunks_exact(size).rev().flatten().copied().collect() };
+                match head_first {
+                    true => reversed(&encoder.bricks(&reversed(data, side * side), [frames, side, side], frames / layers, GRID)?, per_layer),
+                    false => encoder.bricks(data, [frames, side, side], frames / layers, GRID)?,
+                }
+            }
+        };
+        match values.iter().all(|v| v.is_finite()) {
+            true => Ok(values),
+            false => Err(format!("{} produced NaN or infinite values", self.family())),
+        }
+    }
+}
+
+/// Whether the stack's slices run from the head towards the feet.
+fn head_first(patient: &Patient) -> bool {
+    let up = if patient.normal[2] >= 0.0 { 1.0 } else { -1.0 };
+    patient.z.len() > 1 && (patient.z[patient.z.len() - 1] - patient.z[0]) * up < 0.0
+}
+
+fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<Big>, String> {
+    if let Some(path) = options.ctfm.clone() {
+        if options.vjepa.is_some() || options.vjepa_lora.is_some() {
+            return Err("--ctfm and --vjepa are one column: give one of them".into());
+        }
+        let mut checkpoint =
+            weights::Checkpoint::open(&path).map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh ct-fm)"))?;
+        options.vjepa_windows = vec![crate::ctfm::WINDOW];
+        return Ok(Some(Big::CtFm(crate::ctfm::Encoder::load(&mut checkpoint, device)?)));
+    }
     let Some(path) = options.vjepa.clone() else {
         return match options.vjepa_lora {
             Some(_) => Err("--vjepa-lora needs --vjepa, the weights the adapters belong to".into()),
@@ -309,11 +398,14 @@ fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<model:
         }
         println!("V-JEPA 2    adapters from {lora}");
     }
-    Ok(Some(encoder))
+    Ok(Some(Big::Vjepa(encoder)))
 }
 
 /// What frozen V-JEPA 2 is given as its three colour channels.
 fn vjepa_input(options: &Options) -> String {
+    if options.ctfm.is_some() {
+        return "HU from -1024 to 2048 as 0..1, one channel, 512 x 512 per slice, slices from the feet up".into();
+    }
     let name = |w: &crate::volume::Window| format!("{}/{}", w.center, w.width);
     match options.vjepa_windows.as_slice() {
         [] => format!("window {} copied to the three colour channels", name(&options.window)),
@@ -357,9 +449,9 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
     let family = encoder.as_ref().map_or("V-JEPA 2", |e| e.family());
     let vjepa: Option<Vec<Vec<Vec<f32>>>> = match encoder {
         Some(encoder) => {
-            let config = encoder.config;
+            let (image, columns) = (encoder.image(), encoder.matching());
             let folders = patient_folders(&options.study)?;
-            let frame = config.image * config.image * options.vjepa_windows.len().max(1);
+            let frame = image * image * options.vjepa_windows.len().max(1);
             let mut all = Vec::new();
             for patient in &held_out {
                 let name = patient.prepared.label.as_str();
@@ -367,17 +459,15 @@ pub fn align_command(mut options: Options) -> Result<(), String> {
                     .iter()
                     .find(|f| f.file_name().and_then(|n| n.to_str()) == Some(name))
                     .ok_or_else(|| format!("{name}: folder not found again"))?;
-                let data = load_patient(folder, &options, &c, Some(config.image))?
-                    .large
-                    .ok_or_else(|| format!("{name}: no stack at {} pixels", config.image))?;
+                let mut loaded = load_patient(folder, &options, &c, Some(image))?;
+                let head_first = head_first(&loaded);
+                let data = loaded.large.take().ok_or_else(|| format!("{name}: no stack at {image} pixels"))?;
                 let mut embeddings = Vec::new();
                 for cut in tubelets(patient.prepared.depth, c.frames, stride) {
-                    let out = encoder.forward(&data[cut.start * frame..cut.end * frame], c.frames, MEAN, STD, options.head_chunk);
-                    let values: Vec<f32> = out.mean_dim(0).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?;
-                    if values.iter().any(|v| !v.is_finite()) {
-                        return Err(format!("{family} produced NaN or infinite values"));
-                    }
-                    embeddings.push(values);
+                    let rows =
+                        encoder.tokens(&data[cut.start * frame..cut.end * frame], c.frames, c.grid().0, options.head_chunk, head_first)?;
+                    let mean = pooled(&rows, c.tokens(), encoder.wide()).remove(0);
+                    embeddings.push(mean[columns.clone()].to_vec());
                 }
                 all.push(embeddings);
             }
@@ -851,20 +941,21 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         return Err(format!("the token probe needs a {GRID} x {GRID} token grid in plane"));
     }
     let vjepa = vjepa_encoder(&mut options, &device)?;
-    if vjepa.is_some() {
-        let config = model::Config::VIT_L_256;
+    if let Some(Big::Vjepa(encoder)) = &vjepa {
+        let config = encoder.config;
             if config.grid() != 2 * GRID || c.frames / config.tubelet != gd {
                 return Err("V-JEPA 2 tokens do not pool onto the MiniJepa3D token grid".into());
             }
     }
     let vjepa_name = match (vjepa.as_ref().map(|e| e.family()), options.vjepa_lora.is_some()) {
+        (Some("CT-FM"), _) => "CT-FM, frozen",
         (Some("V-JEPA 2.1"), true) => "V-JEPA 2.1 ViT-L, adapted",
         (Some("V-JEPA 2.1"), false) => "V-JEPA 2.1 ViT-L, frozen",
         (_, true) => "V-JEPA 2 ViT-L, adapted",
         (_, false) => "V-JEPA 2 ViT-L, frozen",
     };
-    let large = model::Config::VIT_L_256.image;
-    let wide = model::Config::VIT_L_256.hidden;
+    let large = vjepa.as_ref().map_or(0, |e| e.image());
+    let wide = vjepa.as_ref().map_or(0, |e| e.wide());
     let stride = options.stride.unwrap_or(8);
     let seed = options.seed;
 
@@ -916,21 +1007,9 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             let mut vjepa_tokens = Vec::new();
             if let (Some(encoder), Some(data)) = (&vjepa, patient.large.take()) {
                 let frame = large * large * options.vjepa_windows.len().max(1);
+                let head_first = head_first(&patient);
                 for cut in &cuts {
-                    let out = encoder.forward(&data[cut.start * frame..cut.end * frame], c.frames, MEAN, STD, options.head_chunk);
-                    // Onto the MiniJepa3D token grid: 2 x 2 tokens in plane become one.
-                    let values: Vec<f32> = out
-                        .reshape([gd, GRID, 2, GRID, 2, wide])
-                        .mean_dim(4)
-                        .mean_dim(2)
-                        .reshape([gd * GRID * GRID, wide])
-                        .into_data()
-                        .try_to_vec()
-                        .map_err(|e| format!("{e:?}"))?;
-                    if values.iter().any(|v| !v.is_finite()) {
-                        return Err("V-JEPA 2 produced NaN or infinite values".into());
-                    }
-                    vjepa_tokens.extend(values);
+                    vjepa_tokens.extend(encoder.tokens(&data[cut.start * frame..cut.end * frame], c.frames, gd, options.head_chunk, head_first)?);
                 }
             }
             let count = c.tokens();

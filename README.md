@@ -199,6 +199,10 @@ adaptation cannot. Details in the timeline.
   relative error 4e-6 at 16 x 256 x 256 and 3e-6 at 8 x 384 x 384
   ([fixture](fixtures/vjepa2.1-vitl-384.reference.txt)). Its predictor is
   not ported. `--vjepa` takes either checkpoint.
+- The CT-FM feature extractor (`scripts/fetch-weights.sh ct-fm`, `--ctfm`),
+  a 3-D CNN pretrained on CT, is a port of MONAI's `SegResEncoder`, checked
+  against MONAI with the published weights on a synthetic volume: all five
+  levels agree to 6e-5 ([fixture](fixtures/ct-fm.reference.txt)).
 - Preprocessing differs from the video pipeline on purpose: the full field
   of view is resized to 256 x 256 (the reference resizes to 292 and
   centre-crops), and one grey channel is copied to three.
