@@ -905,3 +905,39 @@ rank correlation +0.94 on 172 matches), after which nothing was changed:
 - The comparison is frozen V-JEPA 2 with three windows (30 mm, +0.88,
   clips 0.87, tokens 0.96) and frozen V-JEPA 2.1 (30 mm, +0.85, clips
   0.84, tokens 0.97).
+
+## 2026-12-23 · A harder question for the probe: the tumour's volume from brick scores
+
+No result yet; this records what was built and what the runs are set to.
+
+The token probe's AUROC is 0.96 to 0.97 for the large encoders, and 99 %
+of held-out tokens are negative, so AUROC has little room left to tell
+encoders apart. `probe` now also reports, from the same token probe and
+the same scores, how well the tumour's volume is recovered:
+
+- Bricks are the tokens as before (2 slices x 64 x 64 pixels, about
+  6 x 60 x 60 mm), in clips that overlap the lungs. A brick scored in two
+  overlapping clips counts once, with the mean of its scores.
+- A brick is called tumour above a threshold on its score. The threshold
+  is the one that gives the best Dice on the training patients' sampled
+  bricks (each standing for as many bricks as it was drawn from); nothing
+  is chosen on held-out patients.
+- Dice counts voxels: a called brick counts whole. It is computed per
+  held-out patient and averaged, with intervals from resampling patients.
+  Bricks the outline only grazes are part of it.
+- Average precision per patient, over bricks that are at least 5 % full
+  or untouched, as a measure that needs no threshold.
+- The ceiling: the best Dice any choice of whole bricks can reach for
+  each patient. Bricks this coarse cannot trace a tumour, so the ceiling
+  is the number to read every Dice against.
+- With `--out`, the values per patient are written, so that encoders
+  from different runs can later be compared patient by patient.
+
+This is still a linear probe on frozen features at brick resolution, not
+a segmentation network. If the ceiling turns out low, the next step is a
+finer grid (V-JEPA's own 16 x 16 tokens), not a better probe.
+
+Set before the runs: the probe as it is, three runs on the same 80
+held-out patients, each with run E as the MiniJepa3D column: frozen
+V-JEPA 2 with three windows, frozen V-JEPA 2.1 with three windows, frozen
+CT-FM. Survival and staging from the clinical table are not started.

@@ -22,6 +22,7 @@ use crate::volume::tubelets;
 use crate::{device, weights, Options, MEAN, STD};
 use burn::module::Module;
 use burn::tensor::{Device, Tensor, TensorData};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -706,6 +707,58 @@ fn interval(values: &[f64]) -> (f64, f64) {
     (v[(v.len() as f64 * 0.025) as usize], v[((v.len() as f64 * 0.975) as usize).min(v.len() - 1)])
 }
 
+/// The best voxel Dice any choice of whole bricks can reach, each brick
+/// holding `voxels` voxels of which `tumour` are tumour: the bricks with
+/// the most tumour first, as many as pay.
+fn dice_ceiling(tumour: &[u32], voxels: usize) -> f64 {
+    let all: u64 = tumour.iter().map(|t| *t as u64).sum();
+    let mut sorted = tumour.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let (mut hit, mut best) = (0u64, 0f64);
+    for (taken, t) in sorted.iter().enumerate() {
+        hit += *t as u64;
+        best = best.max(2.0 * hit as f64 / (((taken + 1) * voxels) as u64 + all) as f64);
+    }
+    best
+}
+
+/// The score above which calling bricks tumour gives the best voxel Dice,
+/// each row standing for `weight` bricks. Infinite if no threshold pays.
+fn dice_threshold(scores: &[f64], tumour: &[u32], weight: &[f32], voxels: usize) -> f64 {
+    let all: f64 = tumour.iter().zip(weight).map(|(t, w)| *t as f64 * *w as f64).sum();
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]));
+    let (mut hit, mut called, mut best, mut threshold) = (0f64, 0f64, 0f64, f64::INFINITY);
+    for (k, i) in order.iter().enumerate() {
+        hit += tumour[*i] as f64 * weight[*i] as f64;
+        called += voxels as f64 * weight[*i] as f64;
+        // Only between two different scores is there a threshold.
+        if order.get(k + 1).is_some_and(|next| scores[*next] == scores[*i]) {
+            continue;
+        }
+        let dice = 2.0 * hit / (called + all).max(f64::MIN_POSITIVE);
+        if dice > best {
+            (best, threshold) = (dice, scores[*i]);
+        }
+    }
+    threshold
+}
+
+/// Mean of the precision at every positive, positives ranked by score;
+/// ties count against. NaN without a positive.
+fn average_precision(scores: &[f64], labels: &[bool]) -> f64 {
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]).then(labels[*a].cmp(&labels[*b])));
+    let (mut found, mut sum) = (0usize, 0f64);
+    for (rank, i) in order.iter().enumerate() {
+        if labels[*i] {
+            found += 1;
+            sum += found as f64 / (rank + 1) as f64;
+        }
+    }
+    sum / found as f64
+}
+
 /// AUROC over the rows `rows`.
 fn auroc_on(scores: &[f64], labels: &[bool], rows: &[usize]) -> f64 {
     let s: Vec<f64> = rows.iter().map(|i| scores[*i]).collect();
@@ -813,6 +866,11 @@ struct Meta {
     ignore: Vec<bool>,
     /// Tokens only: first slice, row and column of the token in its scan.
     place: Vec<[usize; 3]>,
+    /// Tokens only: voxels of tumour inside the token.
+    tumour: Vec<u32>,
+    /// Tokens only: how many tokens of its patient and class a sampled
+    /// training token stands for; 1 on the held-out side.
+    weight: Vec<f32>,
 }
 
 /// One table of rows with every feature set over them.
@@ -983,6 +1041,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let mut rng = Rng(seed.max(1) ^ 0x70CE_4A11);
     let (mut clip_count, mut slab_count) = (0usize, 0usize);
     let (mut tumour_hu, mut other_hu) = ((0f64, 0usize), (0f64, 0usize));
+    let mut brick_voxels = 0usize;
     let started = Instant::now();
 
     for (id, name) in names.iter().enumerate() {
@@ -1073,10 +1132,12 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             }
 
             // Training patients: at most TOKENS_PER_CLASS tokens per class.
+            let mut stands_for = [1f32; 2];
             if side == 0 {
                 let mut sample = Vec::new();
                 for class in [false, true] {
                     let mut rows: Vec<_> = listed.iter().copied().filter(|t| t.4 == class).collect();
+                    stands_for[class as usize] = rows.len() as f32 / rows.len().clamp(1, TOKENS_PER_CLASS) as f32;
                     // A partial shuffle picks the sample.
                     for k in 0..rows.len().min(TOKENS_PER_CLASS) {
                         let other = k + rng.below(rows.len() - k);
@@ -1092,7 +1153,9 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 let d = token / per_slice;
                 let (row, col) = ((token % per_slice) / GRID, token % GRID);
                 let (mut mean, mut square) = (0f32, 0f32);
+                let mut tumour = 0u32;
                 for kt in 0..c.tubelet {
+                    tumour += blocks[(cut.start + d * c.tubelet + kt) * per_slice + token % per_slice];
                     let at = ((cut.start + d * c.tubelet + kt) * per_slice + token % per_slice) * 2;
                     mean += patient.coarse[at] / c.tubelet as f32;
                     square += patient.coarse[at + 1] / c.tubelet as f32;
@@ -1107,6 +1170,9 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 table.meta.thorax.push(true);
                 table.meta.ignore.push(ignore);
                 table.meta.place.push([cut.start + d * c.tubelet, row, col]);
+                table.meta.tumour.push(tumour);
+                table.meta.weight.push(stands_for[positive as usize]);
+                brick_voxels = block_voxels * c.tubelet;
                 table.features[0].data.extend([th, th * th, r, r * r, w, w * w]);
                 table.features[1].data.extend([th, th * th, r, r * r, w, w * w, mean / 1000.0, spread / 1000.0]);
                 let at = index * count + token;
@@ -1170,6 +1236,8 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 thorax: table.meta.thorax.clone(),
                 ignore: table.meta.ignore.clone(),
                 place: table.meta.place.clone(),
+                tumour: table.meta.tumour.clone(),
+                weight: table.meta.weight.clone(),
             },
             features,
         }
@@ -1236,6 +1304,86 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         println!("scores      {lines} held-out tokens of {} written to {path}", options.patients.join(", "));
     }
 
+    // The tumour's volume from brick scores. A brick scored in two
+    // overlapping clips counts once, with the mean of its scores.
+    let mut index: BTreeMap<(usize, [usize; 3]), usize> = BTreeMap::new();
+    let mut place_rows: Vec<Vec<usize>> = Vec::new();
+    for row in 0..tokens_test.meta.label.len() {
+        let key = (tokens_test.meta.patient[row], tokens_test.meta.place[row]);
+        let at = *index.entry(key).or_insert(place_rows.len());
+        if at == place_rows.len() {
+            place_rows.push(Vec::new());
+        }
+        place_rows[at].push(row);
+    }
+    let first: Vec<usize> = place_rows.iter().map(|rows| rows[0]).collect();
+    let mut by_patient: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (place, row) in first.iter().enumerate() {
+        by_patient.entry(tokens_test.meta.patient[*row]).or_default().push(place);
+    }
+    // Patients whose scored bricks hold tumour.
+    let judged: Vec<(usize, Vec<usize>)> = by_patient
+        .into_iter()
+        .filter(|(_, places)| places.iter().any(|p| tokens_test.meta.tumour[first[*p]] > 0))
+        .collect();
+    let tumour_of = |places: &[usize]| -> Vec<u32> { places.iter().map(|p| tokens_test.meta.tumour[first[*p]]).collect() };
+    let ids: Vec<usize> = (0..judged.len()).collect();
+    let mean_of = |values: &[f64], rows: &[usize]| rows.iter().map(|i| values[*i]).sum::<f64>() / rows.len().max(1) as f64;
+    let summary = |values: &[f64]| -> String {
+        let (lo, hi) = interval(&bootstrap(&ids, 1000, seed, &|rows| mean_of(values, rows)));
+        format!("{:.3} [{lo:.2}, {hi:.2}]", mean_of(values, &ids))
+    };
+    let ceilings: Vec<f64> = judged.iter().map(|(_, places)| dice_ceiling(&tumour_of(places), brick_voxels)).collect();
+    println!("bricks, in clips that overlap the lungs: the tumour's volume from brick scores (held out, {} patients with tumour)", judged.len());
+    println!("  a brick is called tumour above the score that gives the best Dice on the training patients' sampled bricks;");
+    println!("  Dice counts voxels: a called brick counts whole, {brick_voxels} voxels. Mean over patients.");
+    println!("  ceiling: the best Dice any choice of whole bricks can reach: {}", summary(&ceilings));
+    println!("  {:<34}{:>10}   {:<24}{}", "features", "threshold", "Dice", "average precision");
+    let mut columns: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+    for (set, (name, (model, scores))) in token_names.iter().zip(&fits).enumerate() {
+        let kept: Vec<usize> = (0..tokens_train.meta.label.len()).filter(|i| !tokens_train.meta.ignore[*i]).collect();
+        let train_scores: Vec<f64> = kept.iter().map(|i| model.score(tokens_train.features[set].row(*i))).collect();
+        let train_tumour: Vec<u32> = kept.iter().map(|i| tokens_train.meta.tumour[*i]).collect();
+        let train_weight: Vec<f32> = kept.iter().map(|i| tokens_train.meta.weight[*i]).collect();
+        let threshold = dice_threshold(&train_scores, &train_tumour, &train_weight, brick_voxels);
+        let (mut dices, mut precisions) = (Vec::new(), Vec::new());
+        for (_, places) in &judged {
+            let score: Vec<f64> = places.iter().map(|p| place_rows[*p].iter().map(|r| scores[*r]).sum::<f64>() / place_rows[*p].len() as f64).collect();
+            let tumour = tumour_of(places);
+            let called: Vec<usize> = (0..places.len()).filter(|i| score[*i] >= threshold).collect();
+            let hit: u64 = called.iter().map(|i| tumour[*i] as u64).sum();
+            let all: u64 = tumour.iter().map(|t| *t as u64).sum();
+            dices.push(2.0 * hit as f64 / ((called.len() * brick_voxels) as f64 + all as f64).max(f64::MIN_POSITIVE));
+            let judged_places: Vec<usize> = (0..places.len()).filter(|i| !tokens_test.meta.ignore[first[places[*i]]]).collect();
+            let s: Vec<f64> = judged_places.iter().map(|i| score[*i]).collect();
+            let l: Vec<bool> = judged_places.iter().map(|i| tokens_test.meta.label[first[places[*i]]]).collect();
+            precisions.push(average_precision(&s, &l));
+        }
+        println!("  {name:<34}{threshold:>10.2}   {:<24}{}", summary(&dices), summary(&precisions));
+        columns.push((dices, precisions));
+    }
+    for set in 1..columns.len() {
+        let d: Vec<f64> = columns[set].0.iter().zip(&columns[0].0).map(|(a, b)| a - b).collect();
+        let p: Vec<f64> = columns[set].1.iter().zip(&columns[0].1).map(|(a, b)| a - b).collect();
+        println!("  {} minus {}: Dice {}, average precision {}", token_names[set], token_names[0], summary(&d), summary(&p));
+    }
+    // For comparing two runs patient by patient.
+    if let Some(out) = &options.out {
+        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+        let path = format!("{out}/brick-dice.tsv");
+        let heads: Vec<String> = token_names.iter().flat_map(|n| [format!("Dice: {n}"), format!("AP: {n}")]).collect();
+        let mut text = format!("patient\tceiling\t{}\n", heads.join("\t"));
+        for (at, (patient, _)) in judged.iter().enumerate() {
+            text.push_str(&format!("{}\t{:.4}", names[*patient], ceilings[at]));
+            for (dices, precisions) in &columns {
+                text.push_str(&format!("\t{:.4}\t{:.4}", dices[at], precisions[at]));
+            }
+            text.push('\n');
+        }
+        std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
+        println!("  per patient: {path}");
+    }
+
     // Clip scores from token scores: the best token, and the best eight.
     println!("clips that overlap the lungs, scored from their tokens' probe scores (held out)");
     println!("  {:<34}{:<26}{}", "features", "best token", "mean of the best 8");
@@ -1281,6 +1429,22 @@ mod tests {
         assert!((auroc(&[0.1, 0.8, 0.2, 0.9], &labels) - 0.75).abs() < 1e-12);
         assert!((spearman(&[1.0, 2.0, 3.0], &[10.0, 100.0, 1000.0]) - 1.0).abs() < 1e-12);
         assert!((spearman(&[1.0, 2.0, 3.0], &[3.0, 2.0, 1.0]) + 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn brick_dice_ceiling_threshold_and_average_precision() {
+        // Bricks of 10 voxels holding 10, 5 and 0 voxels of tumour: taking
+        // the first gives 2*10/(10+15), the first two 2*15/(20+15).
+        assert!((dice_ceiling(&[0, 10, 5], 10) - 30.0 / 35.0).abs() < 1e-12);
+        assert_eq!(dice_ceiling(&[0, 0], 10), 0.0);
+        // The threshold sits at the lowest score worth calling.
+        let scores = [0.9, 0.1, 0.5, -1.0];
+        assert_eq!(dice_threshold(&scores, &[10, 0, 5, 0], &[1.0; 4], 10), 0.5);
+        // A weight of 100 on the half-filled brick's score makes it 100
+        // empty bricks' worth of false alarm: not worth calling.
+        assert_eq!(dice_threshold(&[0.9, 0.5, 0.4], &[10, 0, 5], &[1.0, 100.0, 1.0], 10), 0.9);
+        assert_eq!(average_precision(&[0.9, 0.8, 0.1], &[true, false, true]), (1.0 + 2.0 / 3.0) / 2.0);
+        assert!(average_precision(&[0.9], &[false]).is_nan());
     }
 
     #[test]
