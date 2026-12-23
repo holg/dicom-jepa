@@ -941,3 +941,25 @@ Set before the runs: the probe as it is, three runs on the same 80
 held-out patients, each with run E as the MiniJepa3D column: frozen
 V-JEPA 2 with three windows, frozen V-JEPA 2.1 with three windows, frozen
 CT-FM. Survival and staging from the clinical table are not started.
+
+## 2026-12-23 · Frozen CT-FM matches anatomy better than the video models
+
+The alignment run as set above, 80 held-out patients. The probe runs
+follow.
+
+| 80 held-out patients | V-JEPA 2, three windows | V-JEPA 2.1, one window | CT-FM |
+|---|---|---|---|
+| Median error below lung top | 30 mm | 30 mm | 27 mm |
+| Within 30 mm | 50.2 % | 52.1 % | 56.6 % |
+| Relative height: median error | 8.0 % | 7.8 % | 6.6 % |
+| Relative height: within 10 % | 59.8 % | 60.4 % | 66.0 % |
+| Rank correlation | +0.88 | +0.85 | +0.90 |
+
+- CT-FM is ahead on every line: the first encoder below 30 mm, six
+  points more matches within 30 mm than V-JEPA 2. No interval and no
+  paired difference was computed for the alignment check, so the size of
+  the lead is not established.
+- It does this with a quarter of the parameters of the ViT-L models and
+  one HU range instead of chosen windows.
+- The caveat written before the run stands: these patients may have been
+  among CT-FM's unlabelled pretraining scans.
