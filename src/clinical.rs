@@ -8,8 +8,9 @@
 //! regression per question and feature set. No image is read.
 //!
 //! Each question is scored twice: out of fold on the training patients
-//! (five folds, the penalty chosen inside each), and on the held-out
-//! patients with a fit on all training patients.
+//! (five folds, the penalty chosen inside each, the score taken inside each
+//! fold and averaged), and on the held-out patients with a fit on all
+//! training patients.
 
 use crate::eval::{auroc, bootstrap, fit_with_cv, interval, Rows, FOLDS, TUMOUR_ML};
 use crate::Options;
@@ -230,7 +231,7 @@ pub fn clinical_command(options: Options) -> Result<(), String> {
     println!("rows        thorax: the mean token over the body in clips that overlap the lungs;");
     println!("            tumour: the mean token weighted by the voxels of the segment GTV-1 inside it");
     println!("protocol    logistic regression; penalty by {FOLDS}-fold cross-validation inside the patients fitted on;");
-    println!("            out of fold: each training patient scored by a fit on the other four fifths;");
+    println!("            out of fold: each training patient scored by a fit on the other four fifths, mean of the five folds;");
     println!("            held out: scored by a fit on all training patients; intervals from resampling patients");
 
     let seed = options.seed;
@@ -285,7 +286,20 @@ pub fn clinical_command(options: Options) -> Result<(), String> {
                 }),
             ));
         }
-        for (metric_name, metric) in &metrics {
+        for (metric_name, whole) in &metrics {
+            // Out of fold, each fold has its own fit, and scores of two
+            // fits do not compare: the metric is taken inside each fold
+            // and averaged.
+            let metric = |scores: &[f64], rows: &[usize], held_out: bool| -> f64 {
+                if held_out {
+                    return whole(scores, rows, true);
+                }
+                let folds: Vec<f64> = (0..FOLDS)
+                    .map(|fold| whole(scores, &rows.iter().copied().filter(|i| i % FOLDS == fold).collect::<Vec<_>>(), false))
+                    .filter(|v| v.is_finite())
+                    .collect();
+                folds.iter().sum::<f64>() / folds.len().max(1) as f64
+            };
             println!("  {metric_name}");
             println!("  {:<42}{:>8}   {:<24}{}", "features", "penalty", "out of fold", "held out");
             let mut resamples: Vec<[Vec<f64>; 2]> = Vec::new();

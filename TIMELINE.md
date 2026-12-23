@@ -1078,8 +1078,60 @@ from the collection's page, not committed.
 
 Set before the runs: the three frozen encoders as above (V-JEPA 2 and
 2.1 with three windows, CT-FM), each beside run E, their patient rows
-read together by one `clinical` run with seed 0. The CT-FM run that was
+read together by one `clinical` run with the default seed. The CT-FM run that was
 under way was restarted for this; the two V-JEPA runs are repeated for
 their patient rows, their probe numbers above stand. Nothing is chosen
 on held-out patients, and no question or feature set is added after
 seeing them without saying so.
+
+## 2026-12-23 · Stage and survival, first reading: no encoder beats volume, age and sex
+
+V-JEPA 2 (frozen, three windows) and run E; 335 patients to fit, 80 held
+out. V-JEPA 2.1 and CT-FM have not finished. This reads one of the three
+planned files early; the fits are per feature set, so these numbers do
+not change when the others are added.
+
+A flaw in the out-of-fold score, found on the first run and fixed before
+this table: scores of the five folds' fits were pooled into one AUROC,
+but two fits do not share a scale. It showed on tumour volume alone, one
+number, which came out below chance out of fold (0.46 for T stage) and
+at 0.75 held out. The score is now taken inside each fold and averaged.
+The held-out column is unchanged by this, digit for digit.
+
+AUROC, out of fold on training patients / on the 80 held out:
+
+| | Dead within 2 years | Stage III | T3 or T4 | Nodes involved |
+|---|---|---|---|---|
+| Age and sex | 0.54 / 0.46 | 0.72 / 0.63 | 0.61 / 0.54 | 0.62 / 0.59 |
+| Tumour volume (log) | 0.65 / 0.57 | 0.62 / 0.56 | 0.71 / 0.75 | 0.53 / 0.45 |
+| Volume, age and sex (reference) | 0.64 / 0.55 | 0.74 / 0.65 | 0.72 / 0.70 | 0.63 / 0.59 |
+| MiniJepa3D, random init: thorax | 0.49 / 0.51 | 0.67 / 0.55 | 0.56 / 0.56 | 0.60 / 0.54 |
+| MiniJepa3D, random init: tumour | 0.55 / 0.57 | 0.67 / 0.60 | 0.71 / 0.64 | 0.57 / 0.54 |
+| MiniJepa3D, trained: thorax | 0.51 / 0.53 | 0.71 / 0.68 | 0.60 / 0.59 | 0.63 / 0.61 |
+| MiniJepa3D, trained: tumour | 0.51 / 0.48 | 0.64 / 0.53 | 0.74 / 0.65 | 0.51 / 0.50 |
+| V-JEPA 2: thorax | 0.53 / 0.54 | 0.72 / 0.71 | 0.53 / 0.56 | 0.68 / 0.61 |
+| V-JEPA 2: tumour | 0.61 / 0.56 | 0.71 / 0.71 | 0.73 / 0.70 | 0.58 / 0.54 |
+
+Intervals are about +-0.06 out of fold and +-0.13 held out. Concordance
+with the time of death: reference 0.59 / 0.55, V-JEPA 2 tumour row
+0.56 / 0.57, MiniJepa3D trained 0.51 / 0.49.
+
+- No encoder row is above the reference on any question with an interval
+  that excludes zero, in either column. The largest gains are V-JEPA 2's
+  thorax row on nodes, +0.05 [-0.02, +0.13] out of fold, and its rows on
+  stage held out, +0.06 [-0.11, +0.25].
+- Survival: the images add nothing here. Volume alone gives 0.65 out of
+  fold; V-JEPA 2's tumour row 0.61, its thorax row and both MiniJepa3D
+  rows are at chance and below the reference (-0.11 to -0.13, intervals
+  excluding zero).
+- T stage follows the tumour: the tumour rows of V-JEPA 2 and of trained
+  MiniJepa3D match volume (0.73 and 0.74 against 0.71 out of fold), the
+  thorax rows do not (0.53 and 0.60). The untrained MiniJepa3D's tumour
+  row reaches 0.71 too, so much of this is the tumour's size showing
+  through the pooling, not something learned.
+- Nodes and overall stage follow the thorax rows instead, as expected
+  when the mask covers the primary tumour only; age and sex alone carry
+  most of the stage answer in this cohort (0.72).
+- Limits: a mean of tokens and a linear fit on 335 patients with up to
+  1024 columns; and survival in this cohort is hard for every published
+  method (radiomics signatures report a concordance near 0.6 to 0.65).
