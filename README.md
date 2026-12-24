@@ -103,7 +103,8 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
 - Matching anatomy between held-out patients: 75 mm median error at
   random initialisation, 42 mm with the variance term, 36 mm with SADL,
   33 mm with frozen V-JEPA 2 (30 mm when it gets three HU windows as
-  colours), 30 mm with frozen V-JEPA 2.1, 27 mm with frozen CT-FM.
+  colours), 30 mm with frozen V-JEPA 2.1, 27 mm with frozen CT-FM, and
+  24 mm with MiniJepa3D distilled from V-JEPA 2.1.
 - Linear probes for the tumour segmentation, AUROC on the 80 patients:
 
   | | 48 mm clips | Single tokens |
@@ -113,6 +114,7 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   | MiniJepa3D, variance term | 0.80 | 0.88 |
   | MiniJepa3D, SADL | 0.81 | 0.89 |
   | MiniJepa3D, SADL, three HU windows | 0.82 | 0.91 |
+  | MiniJepa3D, distilled from frozen V-JEPA 2.1 | 0.84 | 0.96 |
   | V-JEPA 2 ViT-L, frozen | 0.85 | 0.96 |
   | V-JEPA 2 ViT-L, frozen, three HU windows as colours | 0.87 | 0.96 |
   | V-JEPA 2.1 ViT-L, frozen | 0.84 | 0.97 |
@@ -165,6 +167,14 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   Augmenting the training clips (`--augment`: crop, small rotation, HU
   shift, noise) at 12,000 steps changed nothing on the tumour and also
   made alignment worse (57 mm).
+- Distillation closes most of the gap. `cache-teacher` stores frozen
+  V-JEPA 2.1's tokens for the training patients' clips; `distill` trains
+  MiniJepa3D (3.0 M parameters, 128 x 128 input) to give them. On the
+  held-out patients' tumour bricks its average precision is 0.47,
+  against 0.24 from scratch and 0.64 for the teacher (about 300 M
+  parameters, 256 x 256 input); both differences are clear of zero
+  patient by patient. What it gains comes from an encoder trained on
+  video, not from CT alone. One seed.
 - One seed per configuration throughout.
 
 ### SADL, an ablation

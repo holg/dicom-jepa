@@ -1566,3 +1566,73 @@ What this comparison is and is not:
   but V-JEPA 2.1's own weights come from video; nothing here was fitted
   to the 80.
 - One seed.
+
+## 2026-12-24 · Run J: distilled from V-JEPA 2.1, MiniJepa3D is far ahead of run G and most of the way to its teacher
+
+Cache and run as set up in the entry before this one; one seed, read
+once on the 80 held-out patients.
+
+Cache: 4,533 clips of the 336 training patients, 4.75 GB as 16-bit
+floats, 45 minutes (2,681 s) of frozen V-JEPA 2.1, 6.0 GB peak.
+Training: 12,000 steps in 65 minutes (3.1 steps/s); loss 1.80 to 0.21,
+cosine to the teacher -0.02 to +0.968, effective rank of the student's
+tokens 5.9 to 18.7 (it reached 17.5 by step 4,800 and stayed there). The
+early fall in rank seen in the 20-step test did not last. Peak memory of
+the process was 13.6 GB, far above the 2.9 GB of the 20-step test; the
+training patients' volumes alone are about 8 GB, the rest is not
+explained yet.
+
+| | Run G (from scratch) | Run J (distilled) | Frozen V-JEPA 2.1, three windows (teacher) |
+|---|---|---|---|
+| Parameters at inference | 3.0 M | 3.0 M | about 300 M |
+| Input per clip | 16 x 128 x 128 | 16 x 128 x 128 | 16 x 256 x 256 |
+| Alignment, median error below the lung top | 36.0 mm | 24.0 mm | 30.0 mm |
+| Alignment, within 30 mm | 45.4 % | 60.8 % | 50.2 % |
+| Alignment, rank correlation | +0.645 | +0.920 | +0.815 |
+| Clips, all (height alone: 0.828) | 0.823 [0.78, 0.86] | 0.843 [0.81, 0.87] | 0.851 [0.82, 0.88] |
+| Clips over the lungs (height alone: 0.723) | 0.716 [0.66, 0.77] | 0.757 [0.71, 0.80] | 0.769 [0.72, 0.81] |
+| Tokens (position alone: 0.877) | 0.909 [0.88, 0.93] | 0.955 [0.94, 0.97] | 0.975 [0.96, 0.99] |
+| Tokens, same slab only | 0.931 | 0.959 | 0.978 |
+| Tokens, minus position | +0.032 [+0.01, +0.06] | +0.079 [+0.06, +0.11] | |
+| Brick Dice (ceiling 0.287; position 0.032) | 0.043 [0.02, 0.06] | 0.126 [0.09, 0.16] | 0.153 [0.12, 0.19] |
+| Brick average precision (position 0.123) | 0.240 [0.18, 0.30] | 0.473 [0.39, 0.56] | 0.636 [0.55, 0.71] |
+| Lung clips from the best 8 tokens | 0.637 | 0.774 | 0.824 |
+
+Patient by patient (`paired`; average precision over the 68 patients
+with a token at least 5 % full):
+
+| | Brick Dice | Brick average precision |
+|---|---|---|
+| Run J minus run G | +0.082 [+0.050, +0.116], G ahead in 6 of 80 | +0.233 [+0.163, +0.307], G ahead in 13 of 68 |
+| Run J minus frozen V-JEPA 2.1 | -0.027 [-0.046, -0.008] | -0.163 [-0.226, -0.103] |
+| Run G minus frozen V-JEPA 2.1 | -0.110 [-0.140, -0.080] | -0.397 [-0.467, -0.327] |
+
+- Run J is ahead of run G on every measure, and on the tumour bricks
+  the paired intervals are far from zero. Brick average precision goes
+  from 0.24 to 0.47, Dice from 0.04 to 0.13.
+- It is the first MiniJepa3D that is above height on clips (+0.014
+  [-0.01, +0.04]; the interval still holds zero) and clearly above
+  position on tokens (+0.079).
+- It is still behind its teacher on the tumour: both paired intervals
+  against frozen V-JEPA 2.1 are clear of zero. It closes about three
+  quarters of run G's gap in Dice and about three fifths in average
+  precision.
+- In alignment run J is ahead of its teacher: 24 mm against 30 mm, 61 %
+  within 30 mm against 50 %. There is no interval for alignment, so this
+  is one reading on one seed. A possible reason, not tested: alignment
+  matches clips by the mean of their tokens, and a student with 192
+  dimensions that reproduces the teacher's main directions drops what
+  the teacher carries besides. The student is not a better encoder than
+  its teacher on anything with an interval.
+- What the student costs at inference: 3.0 M parameters on 128 x 128
+  slices against about 300 M on 256 x 256. Speed was not measured here.
+- What this is not: a model that learned from CT alone. Everything run J
+  has beyond run G comes from an encoder trained on video; the CT scans
+  only say where to look. Run G remains the best MiniJepa3D trained from
+  scratch.
+- Not separated: run J differs from run G in the objective, in having no
+  mask and no predictor, in saving the trained encoder and not a moving
+  average, and in seeing 4,533 distinct clips. One seed. The same 80
+  patients have now been read for runs A to J.
+
+53 tests pass.
