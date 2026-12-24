@@ -162,6 +162,9 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   were. A convolutional stem with tissue-biased masking (`--conv-stem
   --tissue-mask`), at 3,000 steps, was no better and worse in alignment
   (54 mm against 36 mm).
+  Augmenting the training clips (`--augment`: crop, small rotation, HU
+  shift, noise) at 12,000 steps changed nothing on the tumour and also
+  made alignment worse (57 mm).
 - One seed per configuration throughout.
 
 ### SADL, an ablation

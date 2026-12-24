@@ -1440,3 +1440,49 @@ Set before the run:
   result is read from the interval.
 - One seed. Runs G and I differ in the augmentation and, through the
   generator, in which clips and blocks they see.
+
+## 2026-12-24 · Run I: augmentation does not help, and alignment gets worse
+
+Run I as set up in the entry before this one: run G plus `--augment`,
+one seed, read once on the 80 held-out patients.
+
+| | Run G (12,000 steps) | Run I (12,000 steps, `--augment`) |
+|---|---|---|
+| Training loss, start to end | 0.92 to 0.37 | 0.91 to 0.36 |
+| Effective rank at the end | 33.8 | 38.8 |
+| Training time | 64 min (3.1 steps/s) | 66 min (3.0 steps/s) |
+| Alignment, median error below the lung top | 36.0 mm | 57.0 mm |
+| Alignment, within 30 mm | 45.4 % | 31.8 % |
+| Alignment, rank correlation | +0.645 | +0.498 |
+| Clips, all (height alone: 0.828) | 0.823 [0.78, 0.86] | 0.810 [0.77, 0.84] |
+| Clips over the lungs (height alone: 0.723) | 0.716 [0.66, 0.77] | 0.697 [0.64, 0.75] |
+| Tokens (position alone: 0.877) | 0.909 [0.88, 0.93] | 0.912 [0.88, 0.93] |
+| Tokens, same slab only | 0.931 | 0.931 |
+| Tokens, minus position | +0.032 [+0.01, +0.06] | +0.035 [+0.01, +0.06] |
+| Brick Dice (ceiling 0.287; position 0.032) | 0.043 [0.02, 0.06] | 0.034 [0.02, 0.05] |
+| Brick average precision (position 0.123) | 0.240 [0.18, 0.30] | 0.229 [0.18, 0.29] |
+| Lung clips from the best 8 tokens | 0.637 | 0.615 |
+
+Patient by patient (`paired`): run I minus run G, brick Dice -0.010
+[-0.027, +0.007], brick average precision -0.010 [-0.047, +0.026]; run G
+ahead in 39 of the 68 patients with a token at least 5 % full.
+
+- On the tumour (tokens, bricks) run I and run G cannot be told apart:
+  both paired intervals hold zero.
+- Alignment is worse: 57 mm against 36 mm, 32 % within 30 mm against
+  45 %. There is no interval for alignment, but the step is as large as
+  the one between run E and run H, and in the same direction as there.
+- A reading, not tested: matching slabs by height across patients may
+  lean on what the crop and rotation deliberately vary, namely how large
+  the body is in the picture and where it lies. An encoder taught to
+  ignore that has less to match with. The HU shift and the noise were
+  changed in the same run, so run I cannot say which part did it.
+- Training loss and effective rank were again better than the baseline's
+  and again said nothing about the held-out measures (as in run H).
+- The rule fixed beforehand: I-24k only with brick average precision
+  above 0.240, or rank correlation above +0.75 without losing brick
+  average precision. Run I has 0.229 and +0.498. I-24k is not run.
+- Run G stays the best MiniJepa3D. One seed each; the same 80 patients
+  have now been read for runs A to I.
+
+`--augment` stays in the code, off by default. 48 tests pass.
