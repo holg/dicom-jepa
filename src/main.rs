@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod adapt;
+mod augment;
 mod clinical;
 mod ctfm;
 mod eval;
@@ -51,6 +52,8 @@ const USAGE: &str = "usage:
                     [--windows soft+lung+bone]   one input channel per window
                     [--conv-stem]     tokens from three 3-D convolutions instead of a linear patch embedding
                     [--tissue-mask]   the hidden block more often where there is tissue (above -950 HU)
+                    [--augment]       per clip, on HU: crop of 85-100 % resized back, rotation within 10 degrees,
+                                      shift within 20 HU, noise of 10 HU; never in align or probe
   dicom-jepa train  <folder of patient folders> --hold-out K [the train options] [--save encoder.safetensors] [--save-every N]
   dicom-jepa adapt  <folder of patient folders> --hold-out K [--steps N] [--batch B] [--lr R] [--momentum M] [--seed S]
                     [--lora-blocks N] [--lora-rank R] [--sadl-weight L] [--vjepa-windows soft+lung+bone]
@@ -143,6 +146,8 @@ struct Options {
     conv_stem: bool,
     /// `train`: place the hidden block more often where there is tissue.
     tissue_mask: bool,
+    /// `train`: crop, rotate, shift and add noise to every training clip.
+    augment: bool,
 }
 
 impl Options {
@@ -196,6 +201,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         context_weight: 0.0,
         conv_stem: false,
         tissue_mask: false,
+        augment: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -209,7 +215,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
             continue;
         }
         // Switches take no value.
-        if matches!(flag, "--conv-stem" | "--tissue-mask") {
+        if matches!(flag, "--conv-stem" | "--tissue-mask" | "--augment") {
+            out.augment |= flag == "--augment";
             out.conv_stem |= flag == "--conv-stem";
             out.tissue_mask |= flag == "--tissue-mask";
             i += 1;

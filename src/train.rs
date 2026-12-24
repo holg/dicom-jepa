@@ -27,6 +27,19 @@ pub(crate) struct Prepared {
     pub label: String,
     pub depth: usize,
     pub data: Vec<f32>,
+    /// The same slices as rounded HU, `depth * image^2`, for `train
+    /// --augment`; empty otherwise.
+    pub hu: Vec<i16>,
+}
+
+/// Every slice resampled to `size * size`, as rounded HU.
+fn hu_planes(volume: &Volume, size: usize) -> Vec<i16> {
+    let mut out = Vec::with_capacity(volume.depth * size * size);
+    for z in 0..volume.depth {
+        let resized = crate::volume::resize_bilinear(volume.slice(z), volume.cols, volume.rows, size, size);
+        out.extend(resized.iter().map(|v| v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16));
+    }
+    out
 }
 
 fn prepare(study: &crate::study::Study, stack: &Stack, options: &Options, c: &MiniConfig) -> Result<Prepared, String> {
@@ -35,6 +48,7 @@ fn prepare(study: &crate::study::Study, stack: &Stack, options: &Options, c: &Mi
         label: stack.label(),
         depth: volume.depth,
         data: volume.tubelet_windows(0..volume.depth, &options.windows(), c.image),
+        hu: if options.augment { hu_planes(&volume, c.image) } else { Vec::new() },
     })
 }
 
@@ -179,6 +193,7 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
             label: name,
             depth: volume.depth,
             data: volume.tubelet_windows(0..volume.depth, &options.windows(), c.image),
+            hu: if options.augment { hu_planes(&volume, c.image) } else { Vec::new() },
         },
         step,
         grid: (g.rows, g.cols),
@@ -204,12 +219,7 @@ pub(crate) fn load_hu(folder: &std::path::Path, options: &Options, frames: usize
     let study = open(&folder.to_string_lossy())?;
     let stacks: Vec<Stack> = study.series.iter().flat_map(|s| s.stacks()).collect();
     let volume = Volume::load(&study, select(&stacks, options, frames)?)?;
-    let mut out = Vec::with_capacity(volume.depth * size * size);
-    for z in 0..volume.depth {
-        let resized = crate::volume::resize_bilinear(volume.slice(z), volume.cols, volume.rows, size, size);
-        out.extend(resized.iter().map(|v| v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16));
-    }
-    Ok((volume.depth, out))
+    Ok((volume.depth, hu_planes(&volume, size)))
 }
 
 /// Keep the patients that share the median slice step and its grid; the
@@ -414,6 +424,14 @@ pub fn train_command(options: Options) -> Result<(), String> {
         );
     }
 
+    if options.augment {
+        use crate::augment::{NOISE_HU, ROTATE_DEG, SCALE_MIN, SHIFT_HU};
+        println!(
+            "augment     per clip, on HU before the windows: square crop of {:.0}-100 % of the side resized back, rotation within {ROTATE_DEG} degrees (air outside), shift within {SHIFT_HU} HU, noise of {NOISE_HU} HU per voxel",
+            100.0 * SCALE_MIN
+        );
+    }
+
     let evaluate_all = |encoder: &Encoder| -> Result<Vec<Report>, String> {
         held_out.iter().map(|h| evaluate(encoder, h, &c, &stats, &pos, &device)).collect()
     };
@@ -432,6 +450,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
             ("var_weight", options.var_weight.to_string()),
             ("context_weight", options.context_weight.to_string()),
             ("tissue_mask", options.tissue_mask.to_string()),
+            ("augment", options.augment.to_string()),
         ];
         crate::mini::save_encoder(target, &saved, &notes, path)
     };
@@ -456,8 +475,8 @@ pub fn train_command(options: Options) -> Result<(), String> {
     for step in 0..options.steps {
         let mut patches = Vec::with_capacity(options.batch * c.tokens() * c.patch_len());
         let mut tissue = vec![0f32; if options.tissue_mask { c.tokens() } else { 0 }];
-        for _ in 0..options.batch {
-            // A start position drawn uniformly over all training stacks.
+        // A start position drawn uniformly over all training stacks.
+        let draw = |rng: &mut Rng| -> Result<(&Prepared, usize), String> {
             let mut pick = rng.below(starts);
             let stack = training
                 .iter()
@@ -471,10 +490,37 @@ pub fn train_command(options: Options) -> Result<(), String> {
                     }
                 })
                 .ok_or("no training stack")?;
-            let clip = &stack.data[pick * frame..(pick + c.frames) * frame];
+            Ok((stack, pick))
+        };
+        let mut take = |clip: &[f32]| {
             patchify(clip, &c, &stats, &mut patches);
             if options.tissue_mask {
                 crate::mini::tissue_share(clip, &c, tissue_channel, tissue_above, &mut tissue);
+            }
+        };
+        if options.augment {
+            // Every draw is made here, in order; the clips are then built
+            // side by side, which changes nothing in what they hold.
+            let mut picks = Vec::with_capacity(options.batch);
+            for _ in 0..options.batch {
+                let (stack, pick) = draw(&mut rng)?;
+                picks.push((stack, pick, crate::augment::Augment::draw(&mut rng)));
+            }
+            let windows = &windows;
+            let clips: Vec<Vec<f32>> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = picks
+                    .iter()
+                    .map(|(stack, pick, a)| {
+                        scope.spawn(move || crate::augment::clip(&stack.hu[pick * plane..(pick + c.frames) * plane], c.frames, c.image, windows, a))
+                    })
+                    .collect();
+                jobs.into_iter().map(|job| job.join().expect("augmentation")).collect()
+            });
+            clips.iter().for_each(|clip| take(clip));
+        } else {
+            for _ in 0..options.batch {
+                let (stack, pick) = draw(&mut rng)?;
+                take(&stack.data[pick * frame..(pick + c.frames) * frame]);
             }
         }
         let patches = Tensor::<3>::from_data(

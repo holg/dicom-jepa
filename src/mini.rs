@@ -736,6 +736,11 @@ impl Rng {
         self.0 ^= self.0 << 17;
         (self.0 % n.max(1) as u64) as usize
     }
+
+    /// Uniform in the open interval from 0 to 1.
+    pub fn unit(&mut self) -> f32 {
+        (self.below(1 << 24) as f32 + 0.5) / (1 << 24) as f32
+    }
 }
 
 #[cfg(test)]

@@ -1377,3 +1377,66 @@ Patient by patient (`paired`, 2,000 resamples; average precision over the
 - One seed each. The same 80 patients have now been read for runs A to H.
 
 The switches stay in the code, off by default. 43 tests pass.
+
+## 2026-12-24 · Augmentation of training clips, built; run I set up
+
+No result on held-out patients yet.
+
+Run G to beat (12,000 steps, no augmentation): 36.0 mm median error
+below the lung top, rank correlation +0.645; clips 0.823; tokens 0.909;
+brick average precision 0.240 [0.18, 0.30]; brick Dice 0.043 (ceiling
+0.287).
+
+One switch for `train`, off by default: `--augment`. Per clip, on HU
+before the windows, the same for all 16 slices of a clip:
+
+- a square crop of 85 to 100 % of the side at a random place, resized
+  back to the full slice (bilinear);
+- a rotation within 10 degrees either way about the centre, air
+  (-1024 HU) where it brings in the outside. Crop and rotation are one
+  bilinear reading, not two;
+- a shift of all HU within 20 either way, and noise of 10 HU standard
+  deviation per voxel (different in every slice).
+
+No flips of any axis. `align` and `probe` do not augment.
+
+What differs from the unaugmented path besides the augmentation, and was
+not in the request: the clip is read from HU kept as whole numbers at
+the working size (2 bytes per voxel beside the windowed copy), so an
+augmented clip with nothing changed can differ from the plain one by
+half a HU of rounding. The input means and standard deviations are still
+those of the unaugmented training patients. The draws (start, then
+scale, two offsets, angle, shift, noise seed, per clip) come from the
+training loop's generator, so a seed gives the same clips again; the
+block's place is drawn after them, so run I's sequence of clips and
+blocks is not run G's.
+
+Checked before any training: 48 tests pass (an augmentation that changes
+nothing gives the plain windowing bit for bit; draws stay in range and
+use it; the same seed gives the same clips, the next step and another
+seed give others; no NaN, values within shift and noise of the input's
+range, every slice with the same geometry, corners brought in by the
+rotation are air; an 85 % crop enlarges the body by 1/0.85^2; noise and
+shift have the stated size). Without the switch, 20 training steps give
+the same losses as before, digit for digit. With it, on 14 training
+patients, 20 steps twice: the same losses both times, 0.91 to 0.66
+(0.92 to 0.66 without), no NaN, 2.7 steps/s both ways, 2.5 GB peak
+against 2.4 GB. Twenty steps say nothing about rank.
+
+Set before the run:
+
+- Run I: run G exactly (336 training patients, 80 held out, linear patch
+  embedding, SADL 0.01, windows soft+lung+bone with one mean and
+  standard deviation per channel, batch 16, seed 1, 12,000 steps,
+  warm-up over a tenth of the steps then cosine decay to a tenth of the
+  peak) plus `--augment`.
+- After it: `align`, `probe --out`, and `paired` against run G's
+  per-patient file for brick Dice and average precision.
+- Run I-24k (run I with 24,000 steps) follows only if run I's brick
+  average precision is above 0.240, or its alignment rank correlation is
+  above +0.75 with brick average precision not below 0.240. This reads
+  the held-out patients once to decide on one more run. The rule uses
+  the point values, not the paired interval; whether a difference is a
+  result is read from the interval.
+- One seed. Runs G and I differ in the augmentation and, through the
+  generator, in which clips and blocks they see.
