@@ -1316,3 +1316,64 @@ before the first run of the command; there was one run.
 CT-FM's size, counted from the checkpoint: 77.8 M parameters in 83
 tensors (convolutions and batch-norm weights; running statistics not
 counted).
+
+## 2026-12-24 · Runs H and G: four times the steps helps the tumour bricks; the stem with tissue masking does not
+
+Both runs as set up in the entry of 2026-12-23, one seed each, read once
+on the 80 held-out patients. Run E is the earlier run they are measured
+against.
+
+| | Run E (3,000 steps) | Run H (3,000 steps, `--conv-stem --tissue-mask`) | Run G (12,000 steps) |
+|---|---|---|---|
+| Training loss, start to end | 0.92 to 0.42 | 0.93 to 0.36 | 0.92 to 0.37 |
+| Effective rank at the end | 24.3 | 32.0 | 33.8 |
+| Training time | 16 min (3.1 steps/s) | 31 min (1.6 steps/s) | 64 min (3.1 steps/s) |
+| Alignment, median error below the lung top | 36.0 mm | 54.0 mm | 36.0 mm |
+| Alignment, within 30 mm | 46.3 % | 32.9 % | 45.4 % |
+| Alignment, rank correlation | +0.823 | +0.460 | +0.645 |
+| Clips, all (height alone: 0.828) | 0.821 [0.78, 0.86] | 0.794 [0.75, 0.83] | 0.823 [0.78, 0.86] |
+| Clips over the lungs (height alone: 0.723) | 0.720 [0.67, 0.77] | 0.703 [0.65, 0.75] | 0.716 [0.66, 0.77] |
+| Tokens (position alone: 0.877) | 0.913 [0.89, 0.93] | 0.902 [0.88, 0.92] | 0.909 [0.88, 0.93] |
+| Tokens, same slab only | 0.928 | 0.927 | 0.931 |
+| Tokens, minus position | +0.036 [+0.01, +0.06] | +0.025 [+0.01, +0.05] | +0.032 [+0.01, +0.06] |
+| Brick Dice (ceiling 0.287; position 0.032) | 0.028 [0.02, 0.04] | 0.040 [0.02, 0.06] | 0.043 [0.02, 0.06] |
+| Brick average precision (position 0.123) | 0.175 [0.13, 0.23] | 0.162 [0.12, 0.20] | 0.240 [0.18, 0.30] |
+| Lung clips from the best 8 tokens | 0.596 | 0.553 | 0.637 |
+
+Patient by patient (`paired`, 2,000 resamples; average precision over the
+68 patients with a token at least 5 % full):
+
+| | Brick Dice | Brick average precision |
+|---|---|---|
+| Run G minus run E | +0.015 [-0.002, +0.032] | +0.064 [+0.030, +0.096], E ahead in 22 of 68 |
+| Run H minus run E | +0.012 [-0.006, +0.030] | -0.013 [-0.049, +0.022] |
+| Run G minus run H | +0.003 [-0.013, +0.020] | +0.077 [+0.039, +0.118] |
+
+- Run G: brick average precision rises from 0.175 to 0.240, and the
+  paired interval is clear of zero. That is the one difference here that
+  is larger than its interval. Clips, tokens and the median alignment
+  error are unchanged. Brick Dice is not decided.
+- Run G's rank correlation in alignment falls from +0.82 to +0.65 while
+  the median error and the share within 30 mm stay put: the typical
+  match is as good, the bad matches are further off. There is no
+  interval for alignment (`align` writes nothing per patient), so this
+  is noted, not claimed.
+- Run H is behind run E in alignment (54 mm against 36 mm) and not ahead
+  in anything with an interval clear of zero. Its training loss and
+  effective rank were better than run E's; neither carried over to the
+  held-out measures. The loss is not comparable across the two anyway,
+  because the stem changes what the target is.
+- The rule fixed beforehand: H-12k only if H beats run E in brick average
+  precision (above 0.175) or in alignment (below 36.0 mm). H has 0.162
+  and 54.0 mm. H-12k is not run.
+- What H does not say: which of the two switches hurt, whether the stem
+  only needs more steps (it has more to learn and halved the speed), or
+  whether zeroing the hidden patches leaves the stem too little to see
+  with three quarters of each axis hidden. A stem-only run would
+  separate the first; it has not been done.
+- Run G is still far below the frozen encoders on the same bricks
+  (V-JEPA 2.1: 0.636 average precision) and at the level of height and
+  position on clips and tokens.
+- One seed each. The same 80 patients have now been read for runs A to H.
+
+The switches stay in the code, off by default. 43 tests pass.

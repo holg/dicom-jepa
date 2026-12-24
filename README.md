@@ -156,6 +156,12 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   3.8, no better than random) while SADL holds. With one mean and standard
   deviation per channel, SADL on three windows is the best MiniJepa3D so
   far.
+- Four times the steps (12,000) lifts that encoder's average precision
+  on tumour bricks from 0.18 to 0.24 (paired difference +0.06
+  [+0.03, +0.10]) and leaves clips, tokens and alignment where they
+  were. A convolutional stem with tissue-biased masking (`--conv-stem
+  --tissue-mask`), at 3,000 steps, was no better and worse in alignment
+  (54 mm against 36 mm).
 - One seed per configuration throughout.
 
 ### SADL, an ablation
