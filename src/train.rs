@@ -343,6 +343,22 @@ fn single(options: &Options, c: &MiniConfig) -> Result<Data, String> {
     Ok((training, vec![held_out], step_mm))
 }
 
+/// Mean and standard deviation of the input over `training`, per channel.
+pub(crate) fn input_stats(training: &[Prepared], c: &MiniConfig) -> Vec<(f32, f32)> {
+    let plane = c.image * c.image;
+    let channel = |k: usize| {
+        training.iter().flat_map(move |t| t.data.chunks_exact(plane).skip(k).step_by(c.channels)).flatten().map(|v| *v as f64)
+    };
+    (0..c.channels)
+        .map(|k| {
+            let count = channel(k).count() as f64;
+            let mean = channel(k).sum::<f64>() / count;
+            let variance = channel(k).map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+            (mean as f32, (variance.sqrt() as f32).max(1e-6))
+        })
+        .collect()
+}
+
 pub fn train_command(options: Options) -> Result<(), String> {
     let windows = options.windows();
     let c = MiniConfig { channels: windows.len(), conv_stem: options.conv_stem, ..MiniConfig::DEFAULT };
@@ -361,17 +377,7 @@ pub fn train_command(options: Options) -> Result<(), String> {
     // deviation per channel: the windows differ a lot in how their values
     // are spread.
     let plane = c.image * c.image;
-    let channel = |k: usize| {
-        training.iter().flat_map(move |t| t.data.chunks_exact(plane).skip(k).step_by(c.channels)).flatten().map(|v| *v as f64)
-    };
-    let stats: Vec<(f32, f32)> = (0..c.channels)
-        .map(|k| {
-            let count = channel(k).count() as f64;
-            let mean = channel(k).sum::<f64>() / count;
-            let variance = channel(k).map(|v| (v - mean).powi(2)).sum::<f64>() / count;
-            (mean as f32, (variance.sqrt() as f32).max(1e-6))
-        })
-        .collect();
+    let stats = input_stats(&training, &c);
     for (window, (mean, std)) in windows.iter().zip(&stats) {
         println!("input       window {}/{}: mean {mean:.4}, standard deviation {std:.4}", window.center, window.width);
     }

@@ -18,6 +18,7 @@ mod adapt;
 mod augment;
 mod clinical;
 mod ctfm;
+mod distill;
 mod eval;
 mod fetch;
 mod frames;
@@ -58,6 +59,11 @@ const USAGE: &str = "usage:
   dicom-jepa adapt  <folder of patient folders> --hold-out K [--steps N] [--batch B] [--lr R] [--momentum M] [--seed S]
                     [--lora-blocks N] [--lora-rank R] [--sadl-weight L] [--vjepa-windows soft+lung+bone]
                     [--weights file.safetensors] [--save lora.safetensors]   V-JEPA 2 with adapters, trained on CT
+  dicom-jepa cache-teacher <folder of patient folders> --hold-out K --vjepa file.safetensors [--vjepa-windows soft+lung+bone]
+                    --out dir [--stride S]   the frozen encoder's tokens for the training patients' clips, pooled onto
+                    the MiniJepa3D token grid, as 16-bit floats with a manifest; the held-out patients are left out
+  dicom-jepa distill <folder of patient folders> --hold-out K --cache dir [--steps N] [--batch B] [--lr R] [--seed S]
+                    [--windows soft+lung+bone] [--save encoder.safetensors]   MiniJepa3D trained to give the cached tokens
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
@@ -148,6 +154,8 @@ struct Options {
     tissue_mask: bool,
     /// `train`: crop, rotate, shift and add noise to every training clip.
     augment: bool,
+    /// `distill`: the folder of teacher tokens written by `cache-teacher`.
+    cache: Option<String>,
 }
 
 impl Options {
@@ -202,6 +210,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         conv_stem: false,
         tissue_mask: false,
         augment: false,
+        cache: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -268,6 +277,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .ok_or("--colours needs colours like ffcc33,8ab4f8")?
             }
             "--clinical" => out.clinical = Some(value.clone()),
+            "--cache" => out.cache = Some(value.clone()),
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--context-weight" => out.context_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--context-weight needs a number, 0 or more")?,
@@ -582,6 +592,8 @@ fn main() {
         Some("align") => parse(&args[1..]).and_then(eval::align_command),
         Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
         Some("paired") => parse(&args[1..]).and_then(paired::paired_command),
+        Some("cache-teacher") => parse(&args[1..]).and_then(distill::cache_command),
+        Some("distill") => parse(&args[1..]).and_then(distill::distill_command),
         Some("clinical") => parse(&args[1..]).and_then(clinical::clinical_command),
         Some("fetch") => fetch::fetch_command(&args[1..]),
         _ => Err(format!("{USAGE}\n{}", fetch::USAGE.trim_start_matches("usage:\n"))),

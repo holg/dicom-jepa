@@ -1486,3 +1486,83 @@ ahead in 39 of the 68 patients with a token at least 5 % full.
   have now been read for runs A to I.
 
 `--augment` stays in the code, off by default. 48 tests pass.
+
+## 2026-12-24 · Distillation from frozen V-JEPA 2.1, built; run J set up
+
+No result on held-out patients yet.
+
+Three changes to the from-scratch training have been tried on run E:
+more steps helped the tumour bricks (run G), a convolutional stem with
+tissue masking and augmentation did not (runs H, I). This entry changes
+the objective instead: MiniJepa3D is trained to give, token by token,
+what frozen V-JEPA 2.1 gives for the same clip.
+
+On the 80 held-out patients, token grid (brick Dice ceiling 0.287):
+
+| | Alignment | Clips | Tokens | Brick Dice | Brick average precision |
+|---|---|---|---|---|---|
+| Run G (best MiniJepa3D so far) | 36.0 mm, +0.645 | 0.823 | 0.909 | 0.043 | 0.240 [0.18, 0.30] |
+| Frozen V-JEPA 2.1, three windows (the teacher) | 30 mm, +0.82 | 0.851 | 0.975 | 0.153 | 0.636 |
+
+Two commands:
+
+- `cache-teacher`: frozen V-JEPA 2.1 once over the training patients
+  only (the held-out patients are split off first, as everywhere, and
+  `distill` refuses a cache that names one of them). Clips of 16 slices
+  every 8, the three windows soft+lung+bone as colour channels at
+  256 x 256, exactly the input of the V-JEPA 2.1 probe. Its 8 x 16 x 16
+  tokens of 1,024 are averaged 2 x 2 in plane onto the 8 x 8 x 8 grid by
+  the function `probe` uses, and written as 16-bit floats, one file per
+  patient, with a manifest of patient and first slice per clip.
+- `distill`: a MiniJepa3D encoder (linear patch embedding, the same
+  three windows at 128 x 128 with one mean and standard deviation per
+  channel) and one linear layer from 192 to 1,024 on top. The layer is
+  not saved: the file is an ordinary MiniJepa3D encoder for `align`,
+  `probe` and `frames`. There is no moving-average copy; the trained
+  encoder itself is saved.
+- The loss, fixed here: the target is the teacher's token with its own
+  mean taken off and divided by its own standard deviation over its
+  1,024 dimensions; the loss is the mean over all 512 tokens of
+  `1 - cosine(predicted, target)` plus the mean of
+  `|predicted - target|`. No mask, no predictor, no SADL.
+
+Checked before any training: 53 tests pass (16-bit floats round to the
+nearest and every one reads back; the pooling is `probe`'s and is the
+mean of 2 x 2; a cache returns the clip that was asked for, out of
+order, within 16-bit precision; a small student's loss falls, the
+gradient reaches the layer and the encoder, and its saved encoder reads
+back without the layer and gives the same tokens). The default `train`
+gives the same 20 losses as before, digit for digit. On 14 patients
+(10 to train on, 125 cached clips): 20 steps twice give the same
+numbers; loss 1.80 to 0.83, cosine to the teacher -0.02 to +0.65,
+2.5 steps/s, 2.9 GB peak; `align` and `probe` read the result.
+
+Seen in those 20 steps and not acted on: the student's effective rank
+fell from 4.5 to 1.3 while the cosine rose. The teacher's tokens share a
+large common part, and matching that part alone already gives a high
+cosine. Whether the rank recovers over 12,000 steps is one of the things
+run J will show; the loss is left as written.
+
+Set before the run:
+
+- Cache: the 336 training patients, clips every 8 slices (about 4,500
+  clips, about 4.7 GB under `tmp/vjepa21-cache/`, not committed).
+- Run J: `distill`, 12,000 steps, batch 16, seed 1, peak learning rate
+  5e-4 with warm-up over a tenth of the steps and cosine decay to a
+  tenth of the peak, AdamW with weight decay 0.05 (all as run G), clips
+  drawn uniformly from the cache, no augmentation.
+- After it: `align`, `probe --out`, and `paired` on brick Dice and
+  average precision against run G and against frozen V-JEPA 2.1 (three
+  windows, token grid).
+- No follow-up run is set. Differences are read from the paired
+  intervals.
+
+What this comparison is and is not:
+
+- Run J sees about 4,500 distinct clips, run G about ten times as many
+  start positions; both see 192,000 clips in all. Run J has no predictor
+  and saves the trained encoder, run G the moving-average one.
+- The teacher never saw the held-out patients' scans through the cache,
+  but V-JEPA 2.1's own weights come from video; nothing here was fitted
+  to the 80.
+- One seed.

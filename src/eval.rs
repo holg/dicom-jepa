@@ -291,13 +291,13 @@ fn alignment(patients: &[Vec<(f64, Vec<f32>)>], tolerance: f64, rng: &mut Rng) -
 /// V-JEPA 2 as `--vjepa` names it, with the adapters of `--vjepa-lora`
 /// folded into its weights. The adapters decide the input windows.
 /// A large frozen encoder beside MiniJepa3D: V-JEPA 2 or 2.1, or CT-FM.
-enum Big {
+pub(crate) enum Big {
     Vjepa(model::Encoder),
     CtFm(crate::ctfm::Encoder),
 }
 
 impl Big {
-    fn family(&self) -> &'static str {
+    pub(crate) fn family(&self) -> &'static str {
         match self {
             Big::Vjepa(e) => e.family(),
             Big::CtFm(_) => "CT-FM",
@@ -305,7 +305,7 @@ impl Big {
     }
 
     /// Pixels per image side of its input.
-    fn image(&self) -> usize {
+    pub(crate) fn image(&self) -> usize {
         match self {
             Big::Vjepa(e) => e.config.image,
             Big::CtFm(_) => 512,
@@ -313,7 +313,7 @@ impl Big {
     }
 
     /// Width of one row of [`Big::tokens`].
-    fn wide(&self) -> usize {
+    pub(crate) fn wide(&self) -> usize {
         match self {
             Big::Vjepa(e) => e.config.hidden,
             Big::CtFm(_) => crate::ctfm::WIDE,
@@ -333,7 +333,7 @@ impl Big {
     /// FINE`, bricks of `frames / layers` slices): V-JEPA's own tokens, or
     /// CT-FM pooled onto them. `head_first` says the clip's slices run
     /// from the head down, which CT-FM is given reversed.
-    fn tokens(&self, data: &[f32], frames: usize, layers: usize, head_chunk: usize, head_first: bool) -> Result<Vec<f32>, String> {
+    pub(crate) fn tokens(&self, data: &[f32], frames: usize, layers: usize, head_chunk: usize, head_first: bool) -> Result<Vec<f32>, String> {
         let values = match self {
             Big::Vjepa(encoder) => {
                 encoder.forward(data, frames, MEAN, STD, head_chunk).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?
@@ -377,7 +377,7 @@ fn weighted_mean(rows: &[f32], width: usize, weights: &[f32]) -> Option<Vec<f32>
 /// Rows on the fine grid (`layers * FINE * FINE` of `width`) averaged onto
 
 /// the MiniJepa3D token grid: 2 x 2 bricks in plane become one token.
-fn halved(rows: &[f32], width: usize) -> Vec<f32> {
+pub(crate) fn halved(rows: &[f32], width: usize) -> Vec<f32> {
     let layers = rows.len() / (FINE * FINE * width);
     let mut out = vec![0f32; layers * GRID * GRID * width];
     for (brick, row) in rows.chunks_exact(width).enumerate() {
@@ -396,7 +396,7 @@ fn head_first(patient: &Patient) -> bool {
     patient.z.len() > 1 && (patient.z[patient.z.len() - 1] - patient.z[0]) * up < 0.0
 }
 
-fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<Big>, String> {
+pub(crate) fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<Big>, String> {
     if let Some(path) = options.ctfm.clone() {
         if options.vjepa.is_some() || options.vjepa_lora.is_some() {
             return Err("--ctfm and --vjepa are one column: give one of them".into());
@@ -429,7 +429,7 @@ fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Option<Big>, 
 }
 
 /// What frozen V-JEPA 2 is given as its three colour channels.
-fn vjepa_input(options: &Options) -> String {
+pub(crate) fn vjepa_input(options: &Options) -> String {
     if options.ctfm.is_some() {
         return "HU from -1024 to 2048 as 0..1, one channel, 512 x 512 per slice, slices from the feet up".into();
     }
