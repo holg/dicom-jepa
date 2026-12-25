@@ -1779,3 +1779,18 @@ Patient by patient:
   interval excludes zero and the difference is well beyond 0.01.
 - Two seeds are two, not a distribution. Run J stays the run in the
   README table.
+
+## 2026-12-25 · Run L again with a second seed, set up
+
+Written after runs K and L were read (their entry follows this one) and
+before run L2 starts. Run L's brick average precision is 0.036 above
+run J's; two seeds of run J differ by 0.013. One more seed of run L says
+whether that gain holds.
+
+- Run L2: run L exactly (`distill --width 384`, run J's cache, 12,000
+  steps, batch 16, the same binary), with `--seed 2`.
+- After it: `align`, `probe --out`, `paired` against run L, and against
+  run J2 (the same seed at width 192) and the teacher.
+- Read as: the wider student is called better in brick average
+  precision only if run L2 minus run J2 is also above zero with an
+  interval that excludes it. Nothing is picked between seeds.
