@@ -1907,3 +1907,33 @@ Patient by patient:
 - Alignment is 24 mm in all four distilled coarse runs.
 - The comparison is seed against seed, twice; the four runs were not
   pooled.
+
+## 2026-12-25 · Run K at 12,000 steps, with two seeds, set up
+
+No result on held-out patients yet.
+
+Run K had 6,000 steps, by a rule about the clock, and one seed. Averaged
+back onto the token grid it was slightly behind run J, and its loss was
+still falling. Before anything is built on the fine grid, the run is
+done at run J's length, twice.
+
+Set before the runs:
+
+- Run K12: run K exactly (`distill --patch 8` on the fine cache of
+  4,533 clips, batch 16, peak learning rate 5e-4 with warm-up over a
+  tenth of the steps and cosine decay to a tenth of the peak, the same
+  binary), with 12,000 steps, seed 1. About six hours.
+- Run K12b: the same with `--seed 2`, after it.
+- After each: `align`; `probe --out`; `paired` on the fine bricks
+  against the teacher and against run K (and K12b against K12); on the
+  coarse bricks against run J or J2 of the same seed and the teacher.
+- Read as:
+  - Steps: K12 minus K on the fine bricks, patient by patient. More
+    steps are called better only if the interval excludes zero.
+  - Seed: K12b minus K12 is what two fine seeds differ by.
+  - Grid: on the coarse bricks K12 against J and K12b against J2. The
+    finer student is called worse, or better, when averaged back only
+    if both seeds agree in sign with intervals that exclude zero.
+  - Against the teacher on the fine bricks: reported for both seeds.
+- Nothing is picked between seeds, and no further run depends on these
+  results.
