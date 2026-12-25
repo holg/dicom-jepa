@@ -1742,3 +1742,40 @@ Set before the runs:
   and the teacher. With run J2 in hand, a difference to run J is read
   against what two seeds differ by.
 - Nothing is chosen from results on the 80 held-out patients.
+
+## 2026-12-25 · Run J2: a second seed gives run J again
+
+Run as set up; read once on the 80 held-out patients.
+
+Training: 12,000 steps, loss 1.77 to 0.20, cosine to the teacher +0.970,
+effective rank 18.0 (run J: 0.21, +0.968, 18.7). It took 91 minutes
+instead of 65 because the fine teacher cache was being built on the same
+GPU. The fine cache: 4,533 clips, 19.0 GB, 56 minutes beside that
+training, 6.0 GB peak.
+
+| 80 held-out patients | Run J (seed 1) | Run J2 (seed 2) |
+|---|---|---|
+| Alignment, median error; within 30 mm; rank correlation | 24.0 mm; 60.8 %; +0.920 | 24.0 mm; 61.0 %; +0.924 |
+| Clips, all (height 0.828) | 0.843 [0.81, 0.87] | 0.842 [0.80, 0.87] |
+| Clips over the lungs | 0.757 | 0.759 |
+| Tokens (position 0.877) | 0.955 [0.94, 0.97] | 0.956 [0.93, 0.97] |
+| Brick Dice (ceiling 0.287) | 0.126 [0.09, 0.16] | 0.117 [0.08, 0.15] |
+| Brick average precision | 0.473 [0.39, 0.56] | 0.460 [0.38, 0.54] |
+
+Patient by patient:
+
+| | Brick Dice | Brick average precision |
+|---|---|---|
+| Run J minus run J2 | +0.008 [-0.004, +0.023] | +0.013 [-0.018, +0.039] |
+| Run J2 minus the teacher | -0.036 [-0.058, -0.015] | -0.176 [-0.243, -0.111] |
+
+- The two seeds agree: alignment to within 0.2 points, the AUROCs to
+  0.002, and both paired intervals include zero. Two seeds differ by
+  about 0.01 in brick Dice and in average precision.
+- The alignment ahead of the teacher (24 mm against 30 mm) is there in
+  both seeds, so it is not an accident of one seed. There is still no
+  interval for it.
+- A later run is called different from run J only if its paired
+  interval excludes zero and the difference is well beyond 0.01.
+- Two seeds are two, not a distribution. Run J stays the run in the
+  README table.
