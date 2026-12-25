@@ -1937,3 +1937,52 @@ Set before the runs:
   - Against the teacher on the fine bricks: reported for both seeds.
 - Nothing is picked between seeds, and no further run depends on these
   results.
+
+## 2026-12-25 · Run K12: at 12,000 steps the fine student gains in average precision on both grids
+
+Run as set up; seed 1, read once on the 80 held-out patients. Run K12b
+(seed 2) is still training; the readings that need both seeds wait for
+it.
+
+Training: 12,000 steps in 6 h 25 min (1.9 s a step, 30.6 GB peak); loss
+1.81 to 0.32, cosine to the teacher +0.933, effective rank 27.4 (run K
+at 6,000 steps: 0.36, +0.917, 25.5).
+
+Fine bricks (ceiling of Dice 0.518):
+
+| | AUROC | Brick Dice | Brick average precision |
+|---|---|---|---|
+| Position | 0.871 | 0.025 | 0.052 |
+| Run K (6,000 steps) | 0.963 | 0.200 [0.16, 0.25] | 0.375 [0.31, 0.44] |
+| Run K12 (12,000 steps) | 0.971 [0.95, 0.98] | 0.212 [0.17, 0.26] | 0.415 [0.35, 0.48] |
+| The teacher | 0.975 | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| Run K12 minus run K | | +0.011 [-0.011, +0.034] | +0.040 [+0.017, +0.064] |
+| Run K12 minus the teacher | | -0.049 [-0.080, -0.018] | -0.115 [-0.155, -0.077] |
+
+Token grid, run K12's tokens averaged 2 x 2 (ceiling of Dice 0.287):
+
+| | Alignment | Clips | Tokens | Brick Dice | Brick average precision |
+|---|---|---|---|---|---|
+| Run J (patches of 16) | 24.0 mm; 60.8 %; +0.920 | 0.843 | 0.955 | 0.126 | 0.473 [0.39, 0.56] |
+| Run K12 (patches of 8) | 27.0 mm; 58.5 %; +0.910 | 0.860 [0.82, 0.89] | 0.970 [0.96, 0.98] | 0.122 [0.09, 0.16] | 0.514 [0.43, 0.59] |
+| The teacher | 30.0 mm; 50.2 %; +0.815 | 0.851 | 0.975 | 0.153 | 0.636 [0.55, 0.71] |
+| Run K12 minus run J | | | | -0.004 [-0.016, +0.009] | +0.041 [+0.007, +0.077] |
+| Run K12 minus the teacher | | | | -0.031 [-0.049, -0.012] | -0.123 [-0.171, -0.075] |
+
+- Steps, by the rule: on the fine bricks 12,000 steps are better than
+  6,000 in average precision (interval clear of zero) and not shown to
+  be better in Dice (the interval includes zero).
+- Against the teacher on the fine bricks: four fifths of its Dice and
+  of its average precision, behind on both with intervals clear of
+  zero.
+- Averaged back onto the token grid, run K12 is no longer behind run J:
+  the same Dice, 0.041 more average precision with an interval just
+  clear of zero, tokens 0.970 against 0.955, clips 0.860 against 0.843.
+  Run K's shortfall there was the shorter training. Whether the finer
+  student is better when averaged back is said only when the second
+  seed is in, as set.
+- Alignment is 27 mm, as run K, against 24 mm for the four students
+  with patches of 16. Seen in two fine runs of one seed.
+- With 2.7 million parameters run K12 has about the coarse-grid numbers
+  of the 384-wide runs L and L2 (Dice 0.12, average precision 0.51 and
+  0.52), at about four times their training time.
