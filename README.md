@@ -174,7 +174,14 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   against 0.24 from scratch and 0.64 for the teacher (about 300 M
   parameters, 256 x 256 input); both differences are clear of zero
   patient by patient. What it gains comes from an encoder trained on
-  video, not from CT alone. One seed.
+  video, not from CT alone. A second seed gives the same numbers to
+  about 0.01.
+- With patches of 8 pixels (`cache-teacher --fine`, `distill --patch 8`)
+  the distilled MiniJepa3D has the teacher's own grid, 16 x 16 tokens
+  per slice pair, and is probed on the fine bricks of the table above:
+  brick Dice 0.20 and average precision 0.38 with 2.7 M parameters,
+  against 0.26 and 0.53 for V-JEPA 2.1 and 0.03 and 0.05 for position.
+  That run had 6,000 steps, half of the others, and one seed.
 - One seed per configuration throughout.
 
 ### SADL, an ablation

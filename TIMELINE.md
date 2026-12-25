@@ -1794,3 +1794,81 @@ whether that gain holds.
 - Read as: the wider student is called better in brick average
   precision only if run L2 minus run J2 is also above zero with an
   interval that excludes it. Nothing is picked between seeds.
+
+## 2026-12-25 · Runs K and L: a fine-grid MiniJepa3D reaches three quarters of the teacher's brick Dice; the wider one gains a little in average precision
+
+Runs as set up; one seed each, read once on the 80 held-out patients.
+
+Run K's steps, by the rule: a fine step took 2.1 s on the free GPU, so
+12,000 steps would have ended after 08:30 and run K took 6,000. They
+took 3 h 2 min (1.8 s a step, 30.6 GB peak); loss 1.81 to 0.36, cosine
+to the teacher +0.917, effective rank 25.5. Run L: 12,000 steps in
+95 minutes (2.1 steps/s, 15.3 GB peak); loss 1.79 to 0.18, cosine
++0.976, effective rank 22.2.
+
+Fine bricks (2 slices x 1/16 x 1/16 of the image; ceiling of Dice 0.518):
+
+| | Parameters | Tumour fills the brick, AUROC | Brick Dice | Brick average precision |
+|---|---|---|---|---|
+| Position | | 0.871 | 0.025 | 0.052 |
+| Run K at random initialisation | | 0.907 | 0.046 | 0.088 |
+| Run K, MiniJepa3D with patches of 8, distilled | 2.7 M | 0.963 [0.94, 0.98] | 0.200 [0.16, 0.25] | 0.375 [0.31, 0.44] |
+| Frozen V-JEPA 2.1 (the teacher) | about 300 M | 0.975 | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| Run K minus the teacher, patient by patient | | | -0.060 [-0.096, -0.025] | -0.155 [-0.199, -0.114] |
+
+Position gives the same numbers as in the earlier fine tables, so the
+same bricks were sampled.
+
+Token grid (ceiling of Dice 0.287); run K's tokens averaged 2 x 2:
+
+| | Alignment | Clips | Tokens | Brick Dice | Brick average precision |
+|---|---|---|---|---|---|
+| Run J (192 wide, 12,000 steps) | 24.0 mm; 60.8 %; +0.920 | 0.843 | 0.955 | 0.126 | 0.473 [0.39, 0.56] |
+| Run J2 (seed 2) | 24.0 mm; 61.0 %; +0.924 | 0.842 | 0.956 | 0.117 | 0.460 [0.38, 0.54] |
+| Run K (patches of 8, 6,000 steps) | 27.0 mm; 57.7 %; +0.921 | 0.849 [0.81, 0.88] | 0.956 [0.93, 0.97] | 0.109 [0.08, 0.15] | 0.447 [0.37, 0.52] |
+| Run L (384 wide, 12,000 steps) | 24.0 mm; 61.8 %; +0.925 | 0.834 [0.79, 0.87] | 0.968 [0.96, 0.98] | 0.122 [0.09, 0.16] | 0.509 [0.42, 0.59] |
+| The teacher | 30.0 mm; 50.2 %; +0.815 | 0.851 | 0.975 | 0.153 | 0.636 [0.55, 0.71] |
+
+Patient by patient on the token grid:
+
+| | Brick Dice | Brick average precision |
+|---|---|---|
+| Run J minus run K | +0.016 [+0.002, +0.032] | +0.026 [-0.005, +0.057] |
+| Run K minus the teacher | -0.044 [-0.063, -0.025] | -0.189 [-0.246, -0.132] |
+| Run L minus run J | -0.004 [-0.013, +0.004] | +0.036 [+0.009, +0.064] |
+| Run L minus the teacher | -0.031 [-0.052, -0.010] | -0.128 [-0.185, -0.074] |
+
+Run K:
+
+- On the fine bricks a MiniJepa3D of 2.7 million parameters gives a
+  brick Dice of 0.200, against 0.261 for its teacher and 0.025 for
+  position: about three quarters of the teacher's Dice and seven tenths
+  of its average precision. It is behind the teacher on both, with
+  intervals clear of zero.
+- 0.200 is above anything the token grid allows a 192-wide student so
+  far (0.126 of a ceiling of 0.287), which is what the finer grid was
+  for. The two Dice values are on different bricks and are not
+  subtracted from one another.
+- Averaged back onto the token grid, run K is slightly behind run J:
+  Dice by 0.016 with an interval just clear of zero, average precision
+  by 0.026 with an interval that includes it. Two seeds of run J differ
+  by 0.008 and 0.013. Run K had half the steps, so this does not say
+  the finer student is worse there. Alignment is 27 mm against 24 mm.
+- Its loss was still falling slowly at the end (cosine +0.917 against
+  run J's +0.968 on the easier, averaged targets). A run of 12,000
+  steps, about six hours, is the open comparison.
+- A fine step costs 5.6 times a coarse one in time and the run 2.2
+  times the memory.
+
+Run L:
+
+- Twice the width (11.2 million parameters) gives the same brick Dice as
+  run J and 0.036 more average precision, with an interval clear of
+  zero; tokens 0.968 against 0.955. The gain is about three times what
+  two seeds of run J differ by. Run L2, set up in the entry before this
+  one, checks it with a second seed.
+- It closes about a fifth of run J's remaining gap to the teacher in
+  average precision and none of it in Dice.
+- Clips are no better (0.834 against 0.843; the probe on 384 values fits
+  the training patients more closely, 0.876 against 0.852).
+- Alignment is as run J's: 24 mm.
