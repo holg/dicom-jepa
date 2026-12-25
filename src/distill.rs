@@ -173,14 +173,18 @@ pub fn cache_command(mut options: Options) -> Result<(), String> {
         return Err("the teacher's tokens do not pool onto the MiniJepa3D token grid".into());
     }
     let (large, wide) = (encoder.image(), encoder.wide());
+    // With --fine the teacher's own tokens are kept: four per MiniJepa3D token.
+    let side = if options.fine { 2 * GRID } else { GRID };
+    let tokens = gd * side * side;
     let stride = options.stride.unwrap_or(8);
     println!("teacher     {}, frozen, on {backend}: {}", encoder.family(), vjepa_input(&options));
     println!(
-        "            {} x {large} x {large} per clip; {} x {} x {} tokens of {wide} averaged 2 x 2 in plane onto {gd} x {gh} x {gw}",
+        "            {} x {large} x {large} per clip; {} x {} x {} tokens of {wide}{}",
         c.frames,
         gd,
         2 * GRID,
-        2 * GRID
+        2 * GRID,
+        if options.fine { ", kept as they are".to_string() } else { format!(" averaged 2 x 2 in plane onto {gd} x {gh} x {gw}") }
     );
 
     let (patients, _) = corpus_patients(&options, &c)?;
@@ -197,17 +201,20 @@ pub fn cache_command(mut options: Options) -> Result<(), String> {
         let folder = folders.iter().find(|f| f.file_name().and_then(|n| n.to_str()) == Some(name.as_str())).ok_or("a patient folder is gone")?;
         let mut patient = load_patient(folder, &options, &c, Some(large))?;
         let cuts = tubelets(patient.prepared.depth, c.frames, stride);
-        let size = (cuts.len() * c.tokens() * wide * 2) as u64;
+        let size = (cuts.len() * tokens * wide * 2) as u64;
         let file = dir.join(format!("{name}.f16"));
         if std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
             kept += 1;
         } else {
             let data = patient.large.take().ok_or_else(|| format!("{name}: no stack at {large} pixels"))?;
             let frame = large * large * options.vjepa_windows.len().max(1);
-            let mut values = Vec::with_capacity(cuts.len() * c.tokens() * wide);
+            let mut values = Vec::with_capacity(cuts.len() * tokens * wide);
             for cut in &cuts {
                 let rows = encoder.tokens(&data[cut.start * frame..cut.end * frame], c.frames, gd, options.head_chunk, false)?;
-                values.extend(halved(&rows, wide));
+                match options.fine {
+                    true => values.extend(rows),
+                    false => values.extend(halved(&rows, wide)),
+                }
             }
             write_patient(dir, name, &values)?;
             made += 1;
@@ -228,7 +235,8 @@ pub fn cache_command(mut options: Options) -> Result<(), String> {
         ("image", large.to_string()),
         ("frames", c.frames.to_string()),
         ("stride", stride.to_string()),
-        ("tokens", c.tokens().to_string()),
+        ("tokens", tokens.to_string()),
+        ("grid", format!("{gd} x {side} x {side}")),
         ("width", wide.to_string()),
         ("values", "16-bit floats, little-endian".to_string()),
         ("patients", format!("{} training patients, {} to {}; {hold_out} held out and not in the cache", training.len(), training[0], training[training.len() - 1])),
@@ -316,9 +324,23 @@ pub fn distill_command(options: Options) -> Result<(), String> {
     let hold_out = options.hold_out.ok_or("distill needs --hold-out K, as the cache was made")?;
     let cache = Cache::open(options.cache.as_deref().ok_or("distill needs --cache dir, written by cache-teacher")?)?;
     let windows = options.windows();
-    let c = MiniConfig { channels: windows.len(), ..MiniConfig::DEFAULT };
+    let patch = options.patch.unwrap_or(MiniConfig::DEFAULT.patch);
+    if patch == 0 || MiniConfig::DEFAULT.image % patch != 0 {
+        return Err(format!("--patch {patch} does not divide the image of {} pixels", MiniConfig::DEFAULT.image));
+    }
+    // One attention head per 64 values of a token, as in the default.
+    let width = options.width.unwrap_or(MiniConfig::DEFAULT.width);
+    if width % 64 != 0 {
+        return Err(format!("--width {width} is not a multiple of 64"));
+    }
+    let c = MiniConfig { channels: windows.len(), patch, width, heads: width / 64, ..MiniConfig::DEFAULT };
     if cache.tokens != c.tokens() {
-        return Err(format!("the cache has {} tokens per clip, MiniJepa3D {}", cache.tokens, c.tokens()));
+        let (gd, gh, gw) = c.grid();
+        return Err(format!(
+            "the cache has {} tokens per clip, MiniJepa3D with patches of {patch} has {} ({gd} x {gh} x {gw}); cache-teacher --fine goes with --patch 8",
+            cache.tokens,
+            c.tokens()
+        ));
     }
     let (patients, _) = corpus_patients(&options, &c)?;
     let prepared: Vec<Prepared> = patients.into_iter().map(|p| p.prepared).collect();
@@ -356,9 +378,10 @@ pub fn distill_command(options: Options) -> Result<(), String> {
     let mut model = Student::new(&c, cache.width, &device);
     let pos = positions(&c, c.width, &device);
     println!(
-        "model       MiniJepa3D on {backend}: {} tokens of {}, encoder {} blocks; {} parameters, and {} in the layer to {} that is not saved",
+        "model       MiniJepa3D on {backend}: {} tokens of {} from patches of {}, encoder {} blocks; {} parameters, and {} in the layer to {} that is not saved",
         c.tokens(),
         c.width,
+        c.patch,
         c.depth,
         model.encoder.num_params(),
         model.head.num_params(),
@@ -581,6 +604,48 @@ mod tests {
             .unwrap();
         assert_eq!(again.len(), batch * c.tokens() * 12);
         assert!(again.iter().zip(&after).all(|(a, b)| (a - b).abs() < 1e-4));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn patches_of_8_give_the_teacher_s_grid_in_the_teacher_s_order() {
+        let c = MiniConfig { channels: 3, patch: 8, depth: 1, ..MiniConfig::DEFAULT };
+        assert_eq!(c.grid(), (8, FINE, FINE));
+        // One pixel set, in the second channel: the only patch that is not
+        // zero is the one at (slice pair, row of 16, column of 16), counted
+        // as the teacher's tokens and `halved` count them.
+        let (slice, y, x) = (5, 43, 90);
+        let mut clip = vec![0f32; c.frames * c.frame_len()];
+        clip[((slice * c.channels + 1) * c.image + y) * c.image + x] = 1.0;
+        let mut patches = Vec::new();
+        patchify(&clip, &c, &[(0.0, 1.0); 3], &mut patches);
+        let lit: Vec<usize> = patches.chunks_exact(c.patch_len()).enumerate().filter(|(_, p)| p.iter().any(|v| *v != 0.0)).map(|(i, _)| i).collect();
+        let token = (slice / 2 * FINE + y / 8) * FINE + x / 8;
+        assert_eq!(lit, [token]);
+        // Averaged 2 x 2, that token lands on the MiniJepa3D token over the
+        // same pixels.
+        let rows: Vec<f32> = (0..c.tokens()).map(|i| (i == token) as u8 as f32).collect();
+        let coarse = halved(&rows, 1);
+        let at: Vec<usize> = coarse.iter().enumerate().filter(|(_, v)| **v != 0.0).map(|(i, _)| i).collect();
+        assert_eq!(at, [(slice / 2 * GRID + y / 16) * GRID + x / 16]);
+
+        // The encoder gives one token of 192 per patch, and reads back with
+        // its patch size.
+        let (device, _) = device();
+        let encoder = Encoder::new(&c, &device).no_grad();
+        let input = Tensor::<3>::from_data(TensorData::new(patches.clone(), [1, c.tokens(), c.patch_len()]), &device);
+        let out = encoder.forward(input.clone(), positions(&c, c.width, &device), None, c.heads);
+        assert_eq!(out.dims(), [1, 8 * FINE * FINE, 192]);
+        let dir = std::env::temp_dir().join(format!("dicom-jepa-fine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fine.safetensors");
+        let windows = vec![crate::volume::Window::SOFT_TISSUE; 3];
+        crate::mini::save_encoder(&encoder, &crate::mini::Saved { config: c, stats: vec![(0.0, 1.0); 3], windows }, &[], path.to_str().unwrap()).unwrap();
+        let (loaded, read) = crate::mini::load_encoder(path.to_str().unwrap(), &device).unwrap();
+        assert_eq!((read.config.patch, read.config.grid()), (8, (8, FINE, FINE)));
+        let a: Vec<f32> = out.into_data().try_to_vec().unwrap();
+        let b: Vec<f32> = loaded.forward(input, positions(&c, c.width, &device), None, c.heads).into_data().try_to_vec().unwrap();
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

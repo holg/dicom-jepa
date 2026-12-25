@@ -1125,8 +1125,14 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     options.windows = saved.windows.clone();
     let c = saved.config;
     let (gd, gh, gw) = c.grid();
-    if (gh, gw) != (GRID, GRID) {
-        return Err(format!("the token probe needs a {GRID} x {GRID} token grid in plane"));
+    // An encoder with 16 x 16 tokens per slice pair is probed on the fine
+    // bricks with its own tokens, and everywhere else with their 2 x 2 means.
+    let fine_mini = (gh, gw) == (FINE, FINE);
+    if !fine_mini && (gh, gw) != (GRID, GRID) {
+        return Err(format!("the token probe needs a {GRID} x {GRID} or {FINE} x {FINE} token grid in plane"));
+    }
+    if fine_mini {
+        println!("            {FINE} x {FINE} tokens per slice pair: averaged 2 x 2 for the clips and tokens below, as they are for the fine bricks");
     }
     let vjepa = vjepa_encoder(&mut options, &device)?;
     if let Some(Big::Vjepa(encoder)) = &vjepa {
@@ -1169,8 +1175,20 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let mut tokens = [Table::new(&token_widths), Table::new(&token_widths)];
     // With a large encoder: bricks of a quarter of the token, on its own
     // grid, for position, HU and that encoder.
-    let fine_names: Vec<String> = ["position", "position, mean and spread of HU", vjepa_name].map(String::from).to_vec();
-    let mut fine = [Table::new(&[6, 8, wide]), Table::new(&[6, 8, wide])];
+    let has_fine = vjepa.is_some() || fine_mini;
+    let mut fine_names: Vec<String> = ["position", "position, mean and spread of HU"].map(String::from).to_vec();
+    let mut fine_widths = vec![6, 8];
+    if fine_mini {
+        fine_names.extend(["MiniJepa3D, random init", "MiniJepa3D, trained"].map(String::from));
+        fine_widths.extend([c.width, c.width]);
+    }
+    // Where the large encoder is among the fine feature sets.
+    let fine_vjepa_at = fine_widths.len();
+    if vjepa.is_some() {
+        fine_names.push(vjepa_name.into());
+        fine_widths.push(wide);
+    }
+    let mut fine = [Table::new(&fine_widths), Table::new(&fine_widths)];
     let mut fine_rng = Rng(seed.max(1) ^ 0xF17E_6A1D);
     let mut fine_voxels = 0usize;
     // One line per patient and descriptor, for `clinical`.
@@ -1190,9 +1208,9 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             let mut patient = load_patient(folder, &options, &c, vjepa.as_ref().map(|_| large))?;
             let (blocks, block_voxels) = tumour_blocks(&patient, GRID)?;
-            let fine_blocks = match &vjepa {
-                Some(_) => Some(tumour_blocks(&patient, FINE)?),
-                None => None,
+            let fine_blocks = match has_fine {
+                true => Some(tumour_blocks(&patient, FINE)?),
+                false => None,
             };
             let per_fine = FINE * FINE;
             // Clip, clip id, slab, brick in the clip, positive, grazed, voxels of tumour.
@@ -1206,8 +1224,13 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             let per_slice = GRID * GRID;
             let mut listed: Vec<(usize, usize, usize, usize, bool, bool)> = Vec::new();
 
-            let random_tokens = random.tokens(&patient.prepared.data, &cuts)?;
-            let trained_tokens = trained.tokens(&patient.prepared.data, &cuts)?;
+            let random_own = random.tokens(&patient.prepared.data, &cuts)?;
+            let trained_own = trained.tokens(&patient.prepared.data, &cuts)?;
+            let averaged = fine_mini.then(|| (halved(&random_own, c.width), halved(&trained_own, c.width)));
+            let (random_tokens, trained_tokens) = match &averaged {
+                Some((random, trained)) => (random, trained),
+                None => (&random_own, &trained_own),
+            };
             let mut vjepa_tokens = Vec::new();
             let mut vjepa_fine = Vec::new();
             if let (Some(encoder), Some(data)) = (&vjepa, patient.large.take()) {
@@ -1219,11 +1242,11 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                     vjepa_fine.extend(rows);
                 }
             }
-            let count = c.tokens();
+            let count = gd * per_slice;
             let mut clip_features = vec![
                 Vec::new(),
-                pooled(&random_tokens, count, c.width),
-                pooled(&trained_tokens, count, c.width),
+                pooled(random_tokens, count, c.width),
+                pooled(trained_tokens, count, c.width),
             ];
             if vjepa.is_some() {
                 clip_features.push(pooled(&vjepa_tokens, count, wide));
@@ -1254,8 +1277,8 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                 let ml = voxels as f64 * patient.pixel_area * patient.step / 1000.0;
                 described.push_str(&format!("{name}\t{side_name}\t{TUMOUR_ML}\t{ml:.3}\n"));
                 let mut sets = vec![
-                    (token_names[2].as_str(), &random_tokens, c.width),
-                    (token_names[3].as_str(), &trained_tokens, c.width),
+                    (token_names[2].as_str(), random_tokens, c.width),
+                    (token_names[3].as_str(), trained_tokens, c.width),
                 ];
                 if vjepa.is_some() {
                     sets.push((vjepa_name, &vjepa_tokens, wide));
@@ -1435,7 +1458,13 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
                     table.features[0].data.extend([th, th * th, r, r * r, w, w * w]);
                     table.features[1].data.extend([th, th * th, r, r * r, w, w * w, mean / 1000.0, spread / 1000.0]);
                     let at = index * gd * per_fine + brick;
-                    table.features[2].data.extend_from_slice(&vjepa_fine[at * wide..(at + 1) * wide]);
+                    if fine_mini {
+                        table.features[2].data.extend_from_slice(&random_own[at * c.width..(at + 1) * c.width]);
+                        table.features[3].data.extend_from_slice(&trained_own[at * c.width..(at + 1) * c.width]);
+                    }
+                    if vjepa.is_some() {
+                        table.features[fine_vjepa_at].data.extend_from_slice(&vjepa_fine[at * wide..(at + 1) * wide]);
+                    }
                 }
                 fine_voxels = voxels * c.tubelet;
             }
@@ -1603,7 +1632,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     }
 
     // The fine bricks: the same probe and the same volume report.
-    if vjepa.is_some() {
+    if has_fine {
         let [fine_train, fine_test] = fine;
         let fits = print_scores(
             &format!("fine bricks ({} slices x 1/{FINE} x 1/{FINE} of the image), in clips that overlap the lungs: does the tumour fill the brick?", c.tubelet),

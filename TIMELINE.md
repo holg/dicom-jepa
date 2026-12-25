@@ -1657,3 +1657,88 @@ Set before the run:
 - Read as: the paired interval of J2 minus J is what two seeds differ
   by. Nothing is picked from the two; run J stays the run in the README
   table, and both are reported.
+
+## 2026-12-25 · Distillation onto the fine grid, built; runs K and L set up
+
+No result on held-out patients yet.
+
+Run J's tokens are 2 slices x 16 x 16 pixels of the 128-pixel image, and
+the best Dice any choice of such bricks can reach on the 80 held-out
+patients is 0.287. Frozen V-JEPA 2.1's own tokens are a quarter of that
+in plane, where the ceiling is 0.52. This entry gives MiniJepa3D the
+same grid: patches of 8 pixels instead of 16, so 8 x 16 x 16 = 2,048
+tokens of 192 per clip, each trained to give the teacher's token over
+the same pixels.
+
+On the 80 held-out patients, fine bricks (2 slices x 1/16 x 1/16 of the
+image), from the entry of the three frozen encoders:
+
+| | Tumour fills the brick, AUROC | Brick Dice (ceiling 0.52) | Brick average precision |
+|---|---|---|---|
+| Position | 0.871 | 0.025 | 0.052 |
+| Frozen V-JEPA 2.1, three windows (the teacher) | 0.975 | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+
+No MiniJepa3D has been in this table.
+
+What changed in the code:
+
+- `cache-teacher --fine` keeps the teacher's 8 x 16 x 16 tokens as they
+  are, four times the values per clip. Without `--fine` the cache is
+  written as before.
+- `distill --patch 8` builds the student with patches of 8 pixels. The
+  encoder is otherwise the same (6 blocks of 192, 3 heads); with the
+  smaller patch embedding it has 2,743,488 parameters against 2,964,672.
+  The loss is run J's, over all 2,048 tokens. `distill --width W` sets
+  the token width, with one attention head per 64 values.
+- `probe` reads an encoder with 16 x 16 tokens per slice pair: the
+  clips, tokens and bricks tables use its tokens averaged 2 x 2 in
+  plane, by the function used for V-JEPA, so they stay comparable with
+  every earlier MiniJepa3D; the fine-brick tables, which so far only a
+  large encoder had, get its own tokens. The fine bricks sampled from
+  the training patients are drawn as before, so position gives the same
+  numbers as in the earlier fine tables. `align` needed no change.
+- The saved file is still a MiniJepa3D encoder, with `patch 8` in its
+  metadata.
+
+Checked before any training: 54 tests pass (new: with patches of 8 a
+pixel lands in the token the teacher's grid gives it, that token
+averages onto the right MiniJepa3D token, and such an encoder saves and
+reads back). On 14 patients: default `train` and the coarse `distill`
+give the same 20 lines as before, and `probe` of the earlier smoke
+encoder the same output; a fine cache averaged 2 x 2 equals the coarse
+cache within 16-bit precision (4,096 values, largest difference 0.008);
+20 fine steps twice give the same numbers, loss 1.81 to 1.00, cosine to
+the teacher -0.01 to +0.57; `distill --patch 8` refuses the coarse
+cache; `align` and `probe`, with and without V-JEPA beside it, read the
+result. The 20 fine steps took 3.7 s each with two other jobs on the
+same GPU, and 19.7 GB at the peak.
+
+Set before the runs:
+
+- Fine cache: the same 336 training patients and the same clips as run
+  J's cache (every 8 slices, 4,533 clips), about 19 GB under
+  `tmp/vjepa21-cache-fine/`, not committed.
+- Run K: `distill --patch 8` on the fine cache, batch 16, seed 1, peak
+  learning rate 5e-4 with warm-up over a tenth of the steps and cosine
+  decay to a tenth of the peak, AdamW with weight decay 0.05, all as
+  run J.
+- Steps of run K, by a rule fixed here because a fine step costs about
+  eight times a coarse one: the speed is measured over 20 steps on the
+  14 smoke patients once the GPU is free. 12,000 steps (as run J) if
+  they would end before 08:30 on 25 December; otherwise 6,000 steps,
+  with the same schedule over those steps.
+- After it: `align`; `probe --out`; `paired` on the coarse bricks
+  against run J and the teacher, and on the fine bricks against the
+  teacher (`fine-brick-dice.tsv` of the earlier V-JEPA 2.1 probe).
+- Read as: the fine bricks against position and against the teacher say
+  what a small encoder on this grid gives; the coarse bricks against
+  run J say whether the finer student lost anything when averaged back.
+  With 6,000 steps run K has seen half the clips of run J, and a
+  shortfall on the coarse grid could be that alone.
+- Run L, after run K, whatever run K shows: the wider student on the
+  coarse grid, `distill --width 384` (6 heads; about 11.7 million
+  parameters) on run J's cache, 12,000 steps, batch 16, seed 1, the
+  rest as run J. Evaluated as run J was, with `paired` against run J
+  and the teacher. With run J2 in hand, a difference to run J is read
+  against what two seeds differ by.
+- Nothing is chosen from results on the 80 held-out patients.

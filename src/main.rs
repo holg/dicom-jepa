@@ -62,8 +62,11 @@ const USAGE: &str = "usage:
   dicom-jepa cache-teacher <folder of patient folders> --hold-out K --vjepa file.safetensors [--vjepa-windows soft+lung+bone]
                     --out dir [--stride S]   the frozen encoder's tokens for the training patients' clips, pooled onto
                     the MiniJepa3D token grid, as 16-bit floats with a manifest; the held-out patients are left out
+                    [--fine]          its own 16 x 16 tokens per slice pair, not pooled: for distill --patch 8
   dicom-jepa distill <folder of patient folders> --hold-out K --cache dir [--steps N] [--batch B] [--lr R] [--seed S]
                     [--windows soft+lung+bone] [--save encoder.safetensors]   MiniJepa3D trained to give the cached tokens
+                    [--patch 8]       patches of 8 pixels, 16 x 16 tokens per slice pair, for a cache made with --fine
+                    [--width W]       tokens of W values instead of 192, a multiple of 64; one attention head per 64
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
@@ -156,6 +159,12 @@ struct Options {
     augment: bool,
     /// `distill`: the folder of teacher tokens written by `cache-teacher`.
     cache: Option<String>,
+    /// `cache-teacher`: keep the teacher's own 16 x 16 tokens, not pooled.
+    fine: bool,
+    /// `distill`: the side of a patch in pixels, if not the default.
+    patch: Option<usize>,
+    /// `distill`: the width of a token, if not the default.
+    width: Option<usize>,
 }
 
 impl Options {
@@ -211,6 +220,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         tissue_mask: false,
         augment: false,
         cache: None,
+        fine: false,
+        patch: None,
+        width: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -224,7 +236,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
             continue;
         }
         // Switches take no value.
-        if matches!(flag, "--conv-stem" | "--tissue-mask" | "--augment") {
+        if matches!(flag, "--conv-stem" | "--tissue-mask" | "--augment" | "--fine") {
+            out.fine |= flag == "--fine";
             out.augment |= flag == "--augment";
             out.conv_stem |= flag == "--conv-stem";
             out.tissue_mask |= flag == "--tissue-mask";
@@ -278,6 +291,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--clinical" => out.clinical = Some(value.clone()),
             "--cache" => out.cache = Some(value.clone()),
+            "--patch" => out.patch = Some(positive()?),
+            "--width" => out.width = Some(positive()?),
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--context-weight" => out.context_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--context-weight needs a number, 0 or more")?,
