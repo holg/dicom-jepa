@@ -1736,7 +1736,7 @@ Set before the runs:
   With 6,000 steps run K has seen half the clips of run J, and a
   shortfall on the coarse grid could be that alone.
 - Run L, after run K, whatever run K shows: the wider student on the
-  coarse grid, `distill --width 384` (6 heads; about 11.7 million
+  coarse grid, `distill --width 384` (6 heads; 11,237,760
   parameters) on run J's cache, 12,000 steps, batch 16, seed 1, the
   rest as run J. Evaluated as run J was, with `paired` against run J
   and the teacher. With run J2 in hand, a difference to run J is read
