@@ -1636,3 +1636,24 @@ with a token at least 5 % full):
   patients have now been read for runs A to J.
 
 53 tests pass.
+
+## 2026-12-25 · Run J again with a second seed, set up
+
+No result on held-out patients yet.
+
+Run J is one seed, and the runs that follow will be judged against it.
+Before they are, the same run is repeated with another seed, so there is
+a first reading of how much of a difference between two distilled
+encoders is the seed alone.
+
+Set before the run:
+
+- Run J2: run J exactly (the same cache of 4,533 clips, `distill`,
+  12,000 steps, batch 16, peak learning rate 5e-4, the same binary),
+  with `--seed 2` instead of 1. The seed sets the initial weights and
+  the order of the clips.
+- After it: `align`, `probe --out`, and `paired` on brick Dice and
+  average precision against run J and against frozen V-JEPA 2.1.
+- Read as: the paired interval of J2 minus J is what two seeds differ
+  by. Nothing is picked from the two; run J stays the run in the README
+  table, and both are reported.
