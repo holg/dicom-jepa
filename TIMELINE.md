@@ -1872,3 +1872,38 @@ Run L:
 - Clips are no better (0.834 against 0.843; the probe on 384 values fits
   the training patients more closely, 0.876 against 0.852).
 - Alignment is as run J's: 24 mm.
+
+## 2026-12-25 · Run L2: the wider student's gain in average precision holds with a second seed
+
+Run as set up; read once on the 80 held-out patients. 12,000 steps in
+95 minutes; loss 1.81 to 0.17, cosine to the teacher +0.977, effective
+rank 22.5.
+
+| Token grid | Alignment | Clips | Tokens | Brick Dice | Brick average precision |
+|---|---|---|---|---|---|
+| Run J, J2 (192 wide) | 24.0 mm, 24.0 mm | 0.843, 0.842 | 0.955, 0.956 | 0.126, 0.117 | 0.473, 0.460 |
+| Run L, L2 (384 wide) | 24.0 mm, 24.0 mm | 0.834, 0.837 | 0.968, 0.968 | 0.122, 0.121 | 0.509, 0.522 |
+| The teacher | 30.0 mm | 0.851 | 0.975 | 0.153 | 0.636 |
+
+Patient by patient:
+
+| | Brick Dice | Brick average precision |
+|---|---|---|
+| Run L minus run L2 (seed alone) | +0.000 [-0.010, +0.010] | -0.014 [-0.039, +0.014] |
+| Run L minus run J (seed 1) | -0.004 [-0.013, +0.004] | +0.036 [+0.009, +0.064] |
+| Run L2 minus run J2 (seed 2) | +0.004 [-0.012, +0.021] | +0.062 [+0.032, +0.097] |
+| Run L2 minus the teacher | -0.032 [-0.052, -0.011] | -0.114 [-0.168, -0.062] |
+
+- By the rule set before the run, the wider student is better in brick
+  average precision: ahead of the 192-wide one with the same seed in
+  both seeds, both intervals clear of zero, by 0.04 to 0.06. The two
+  wide seeds differ by 0.014.
+- Brick Dice does not move with width: 0.12 in all four runs, 0.03
+  behind the teacher. The wider student ranks bricks better without the
+  thresholded volume improving.
+- Tokens 0.968 in both wide seeds against 0.955 and 0.956. Clips stay a
+  little lower than at 192 (0.834 and 0.837 against 0.843 and 0.842);
+  no paired interval was computed for clips.
+- Alignment is 24 mm in all four distilled coarse runs.
+- The comparison is seed against seed, twice; the four runs were not
+  pooled.

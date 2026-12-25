@@ -182,6 +182,11 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   brick Dice 0.20 and average precision 0.38 with 2.7 M parameters,
   against 0.26 and 0.53 for V-JEPA 2.1 and 0.03 and 0.05 for position.
   That run had 6,000 steps, half of the others, and one seed.
+- A student twice as wide (`distill --width 384`, 11.2 M parameters) on
+  the token grid raises brick average precision from 0.47 to 0.51 (0.46
+  to 0.52 with a second seed; both differences clear of zero patient by
+  patient) and the token AUROC from 0.96 to 0.97. Brick Dice stays at
+  0.12 and matching anatomy at 24 mm.
 - One seed per configuration throughout.
 
 ### SADL, an ablation
