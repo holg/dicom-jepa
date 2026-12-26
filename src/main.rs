@@ -72,7 +72,8 @@ const USAGE: &str = "usage:
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
                     [--ctfm file.safetensors]   CT-FM in place of V-JEPA (align and probe)
                     [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
-                    [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`
+                    [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`,
+                    and with a 16 x 16 grid the fine bricks' scores (fine-token-scores.tsv)
   dicom-jepa paired <a/brick-dice.tsv,b/brick-dice.tsv[,more]> [--seed S]
                     the last feature set of each per-patient file of `probe --out`, compared patient by patient
   dicom-jepa clinical <patients.tsv[,more.tsv]> --clinical table.csv [--seed S]

@@ -919,6 +919,30 @@ const TOKENS_PER_CLASS: usize = 150;
 /// patient, when its mean is above this.
 const BODY_HU: f32 = -950.0;
 
+/// For pictures: the probe score of every held-out token (or fine brick)
+/// of the patients named with `--patients`, one line per token and clip.
+fn write_scores(path: &str, out: &str, columns: &[String], test: &Table, fits: &[(Fit, Vec<f64>)], names: &[String], patients: &[String]) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+    let mut text = format!("patient\tslice\trow\tcol\ttumour\tgrazed\t{}\n", columns.join("\t"));
+    let mut lines = 0;
+    for row in 0..test.meta.label.len() {
+        let patient = &names[test.meta.patient[row]];
+        if !patients.contains(patient) {
+            continue;
+        }
+        let [slice, r, c] = test.meta.place[row];
+        text.push_str(&format!("{patient}\t{slice}\t{r}\t{c}\t{}\t{}", test.meta.label[row] as u8, test.meta.ignore[row] as u8));
+        for (_, scores) in fits {
+            text.push_str(&format!("\t{:.4}", scores[row]));
+        }
+        text.push('\n');
+        lines += 1;
+    }
+    std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
+    println!("scores      {lines} held-out rows of {} written to {path}", patients.join(", "));
+    Ok(())
+}
+
 fn print_scores(
     title: &str,
     names: &[String],
@@ -1569,25 +1593,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     // For pictures: the probe score of every held-out token of the patients
     // named with `--patients`, one line per token and clip.
     if let (Some(out), false) = (&options.out, options.patients.is_empty()) {
-        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
-        let path = format!("{out}/token-scores.tsv");
-        let mut text = format!("patient\tslice\trow\tcol\ttumour\tgrazed\t{}\n", token_names.join("\t"));
-        let mut lines = 0;
-        for row in 0..tokens_test.meta.label.len() {
-            let patient = &names[tokens_test.meta.patient[row]];
-            if !options.patients.contains(patient) {
-                continue;
-            }
-            let [slice, r, c] = tokens_test.meta.place[row];
-            text.push_str(&format!("{patient}\t{slice}\t{r}\t{c}\t{}\t{}", tokens_test.meta.label[row] as u8, tokens_test.meta.ignore[row] as u8));
-            for (_, scores) in &fits {
-                text.push_str(&format!("\t{:.4}", scores[row]));
-            }
-            text.push('\n');
-            lines += 1;
-        }
-        std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
-        println!("scores      {lines} held-out tokens of {} written to {path}", options.patients.join(", "));
+        write_scores(&format!("{out}/token-scores.tsv"), out, &token_names, &tokens_test, &fits, &names, &options.patients)?;
     }
 
     if let Some(out) = &options.out {
@@ -1646,6 +1652,9 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         );
         let per_patient = options.out.as_ref().map(|out| format!("{out}/fine-brick-dice.tsv"));
         volume_report("fine bricks", &fine_names, &fine_train, &fine_test, &fits, fine_voxels, &names, per_patient, seed)?;
+        if let (Some(out), false) = (&options.out, options.patients.is_empty()) {
+            write_scores(&format!("{out}/fine-token-scores.tsv"), out, &fine_names, &fine_test, &fits, &names, &options.patients)?;
+        }
     }
     Ok(())
 }
