@@ -6,6 +6,9 @@
 //!   encoder and reports shape, latency, memory and how the embeddings
 //!   relate along the scan axis.
 //!
+//! * `dicom-jepa score <folder>` scores one CT with a saved encoder and the
+//!   probe that `probe --out` wrote.
+//!
 //! * `dicom-jepa fetch <collection>` downloads series of one collection from
 //!   the NCI Imaging Data Commons.
 //!
@@ -26,6 +29,7 @@ mod mini;
 mod model;
 mod paired;
 mod sadl;
+mod score;
 mod seg;
 mod similarity;
 mod study;
@@ -74,6 +78,10 @@ const USAGE: &str = "usage:
                     [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`,
                     and with a 16 x 16 grid the fine bricks' scores (fine-token-scores.tsv)
+                    [--out dir]   also dir/probe.txt: the probe on the trained MiniJepa3D with its threshold, for `score`
+  dicom-jepa score  <folder of one CT> --mini encoder.safetensors --probe dir/probe.txt [--out scores.tsv] [--stride S]
+                    one scan through the encoder and that probe: a score per brick and which are flagged;
+                    nothing is fitted and no contour is read. Research output, not for diagnosis
   dicom-jepa paired <a/brick-dice.tsv,b/brick-dice.tsv[,more]> [--seed S]
                     the last feature set of each per-patient file of `probe --out`, compared patient by patient
   dicom-jepa clinical <patients.tsv[,more.tsv]> --clinical table.csv [--seed S]
@@ -133,6 +141,8 @@ struct Options {
     clinical: Option<String>,
     /// `frames`: token scores written by `probe --out`.
     scores: Option<String>,
+    /// `score`: the probe written by `probe --out`.
+    probe: Option<String>,
     /// `frames`: the pictures to make; empty for all.
     only: Vec<String>,
     /// `frames`: one colour per encoder, as red, green and blue in 0 to 1.
@@ -205,6 +215,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         ctfm: None,
         out: None,
         scores: None,
+        probe: None,
         only: Vec::new(),
         colours: Vec::new(),
         patients: Vec::new(),
@@ -279,6 +290,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--ctfm" => out.ctfm = Some(value.clone()),
             "--out" => out.out = Some(value.clone()),
             "--scores" => out.scores = Some(value.clone()),
+            "--probe" => out.probe = Some(value.clone()),
             "--only" => out.only = value.split(',').map(String::from).collect(),
             "--colours" => {
                 out.colours = value
@@ -607,6 +619,7 @@ fn main() {
         Some("frames") => parse(&args[1..]).and_then(frames::frames_command),
         Some("align") => parse(&args[1..]).and_then(eval::align_command),
         Some("probe") => parse(&args[1..]).and_then(eval::probe_command),
+        Some("score") => parse(&args[1..]).and_then(score::score_command),
         Some("paired") => parse(&args[1..]).and_then(paired::paired_command),
         Some("cache-teacher") => parse(&args[1..]).and_then(distill::cache_command),
         Some("distill") => parse(&args[1..]).and_then(distill::distill_command),

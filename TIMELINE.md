@@ -2219,3 +2219,41 @@ Reading, by the rule set before the run:
 
 Run M12 (12,000 steps) started at 06:28 and takes about ten hours at
 this speed.
+
+## 2026-12-26 · `score`: one scan through a saved encoder and a saved probe
+
+No new result on held-out patients; the probe tables do not change.
+
+- `probe --out dir` now also writes `dir/probe.txt`: the logistic fit on
+  "MiniJepa3D, trained" on the encoder's own grid (mean, scale, weights,
+  bias), the threshold that gave the best Dice on the training patients'
+  sampled bricks, and a fingerprint (FNV-1a) of the encoder file.
+- `score <folder of one CT> --mini encoder --probe dir/probe.txt
+  [--out scores.tsv]` reads one stack, finds the lungs as `probe` does,
+  encodes clips of 16 slices every 8, scores the bricks in the body in
+  clips that overlap the lungs, and gives each brick the mean of its
+  scores over the clips that hold it. Nothing is fitted, no contour is
+  read, and a probe fitted on another encoder file is refused.
+
+Checked with run K12 (2.7 M parameters, patches of 8):
+
+- The probe log of the binary with the change is the log of
+  2026-12-25 line for line, apart from loading time and the new line.
+- LUNG1-368 (held out): the 5,402 bricks `score` writes are the 5,402
+  places of `fine-token-scores.tsv`, and the largest difference to the
+  mean of the probe's scores per place is 0.0001, the rounding of the
+  table. A folder holding only the CT series gives the same lines as
+  the patient folder with its segmentation beside it.
+- 1.4 s in all (model 0.1 s, reading 131 slices 0.4 s, encoder and
+  probe 0.9 s) and 2.1 GB at peak on an M2 Max with Metal, while run
+  M12 trains on the same machine. The `probe` run over 415 patients
+  peaks at 11.3 GB; training the 384-wide student on patches of 8 at
+  48.8 GB.
+
+What it is not: the probe's fine-brick Dice is 0.21 on average, 0 in 22
+of the 80 held-out patients, and a brick is 31 x 31 x 6 mm. It says
+where the probe leans towards tumour in scans like those of this
+collection (radiotherapy planning CT of lung cancer, 3 mm slices, 512 x
+512), not how large a tumour is, and not whether there is one: every
+patient here has one. Research output on public data; not a medical
+device, not for diagnosis.

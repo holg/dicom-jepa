@@ -74,6 +74,8 @@ cargo run --release -- probe  samples/idc/nsclc_radiomics --hold-out 80 --mini t
     --ctfm tmp/weights/ct-fm-feature-extractor.safetensors --out tmp/runs/ctfm   # CT-FM; also writes patients.tsv
 cargo run --release -- paired tmp/runs/a/fine-brick-dice.tsv,tmp/runs/b/fine-brick-dice.tsv   # two encoders, patient by patient
 cargo run --release -- clinical tmp/runs/ctfm/patients.tsv --clinical lung1-clinical.csv   # stage and survival
+cargo run --release -- score  path/to/ct --mini tmp/runs/enc.safetensors --probe tmp/runs/out/probe.txt \
+    --out tmp/runs/scores.tsv   # one scan, with the probe that `probe --out` wrote; nothing is fitted
 cargo run --release -- adapt  samples/idc/nsclc_radiomics --hold-out 80 --steps 600 --batch 4 \
     --vjepa-windows soft+lung+bone --save tmp/runs/lora.safetensors      # V-JEPA 2 with adapters, see below
 cargo test --release -- --ignored reference                 # the V-JEPA 2 port against reference values
@@ -202,6 +204,14 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   to 0.52 with a second seed; both differences clear of zero patient by
   patient) and the token AUROC from 0.96 to 0.97. Brick Dice stays at
   0.12 and matching anatomy at 24 mm.
+- `score` puts one CT through a saved encoder and the probe that
+  `probe --out` wrote beside its tables, and gives a score per brick and
+  the bricks at or above the threshold fixed on the training patients.
+  For a held-out patient it gives the probe's own scores. With the 2.7 M
+  student on patches of 8 a scan of 131 slices takes 1.4 s and 2.1 GB at
+  peak on an M2 Max. It is research output on public data, not a medical
+  device, and in 22 of the 80 held-out patients no brick it flags holds
+  tumour.
 - One seed per configuration, except where a second is named.
 
 ### SADL, an ablation

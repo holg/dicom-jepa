@@ -121,7 +121,7 @@ fn height(cut: &Range<usize>, depth: usize) -> f64 {
 /// 200 cm2 in NSCLC-Radiomics), so the smallest value of the scan is
 /// taken as that background and the lungs must add 40 % of their largest
 /// addition to it.
-fn lung_range(patient: &Patient) -> Option<Range<usize>> {
+pub(crate) fn lung_range(patient: &Patient) -> Option<Range<usize>> {
     let largest = patient.lung_area.iter().copied().fold(0f32, f32::max);
     let background = patient.lung_area.iter().copied().fold(f32::INFINITY, f32::min);
     if largest - background < 5000.0 {
@@ -917,7 +917,29 @@ const POSITIVE_SHARE: f64 = 0.05;
 const TOKENS_PER_CLASS: usize = 150;
 /// A token is inside the body or the lungs, not in the air around the
 /// patient, when its mean is above this.
-const BODY_HU: f32 = -950.0;
+pub(crate) const BODY_HU: f32 = -950.0;
+
+/// With `--out`: the probe on the trained MiniJepa3D, on the encoder's own
+/// grid, with its threshold, for `score`.
+fn save_probe(options: &Options, grid: usize, names: &[String], fits: &[(Fit, Vec<f64>)], thresholds: &[f64]) -> Result<(), String> {
+    let (Some(out), Some(mini)) = (&options.out, &options.mini) else { return Ok(()) };
+    let Some(at) = names.iter().position(|n| n == "MiniJepa3D, trained") else { return Ok(()) };
+    let fit = &fits[at].0;
+    let probe = crate::score::SavedProbe {
+        grid,
+        threshold: thresholds[at],
+        encoder: crate::score::fingerprint(mini)?,
+        mean: fit.mean.clone(),
+        scale: fit.scale.clone(),
+        weights: fit.weights.clone(),
+        bias: fit.bias,
+    };
+    let path = format!("{out}/probe.txt");
+    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+    std::fs::write(&path, probe.to_text()).map_err(|e| format!("{path}: {e}"))?;
+    println!("  the probe on MiniJepa3D, trained, and its threshold, for `score`: {path}");
+    Ok(())
+}
 
 /// For pictures: the probe score of every held-out token (or fine brick)
 /// of the patients named with `--patients`, one line per token and clip.
@@ -1053,7 +1075,7 @@ fn volume_report(
     patients: &[String],
     path: Option<String>,
     seed: u64,
-) -> Result<(), String> {
+) -> Result<Vec<f64>, String> {
     // The tumour's volume from brick scores. A brick scored in two
     // overlapping clips counts once, with the mean of its scores.
     let mut index: BTreeMap<(usize, [usize; 3]), usize> = BTreeMap::new();
@@ -1095,12 +1117,14 @@ fn volume_report(
     println!("  ceiling: the best Dice any choice of whole bricks can reach: {}", summary(&ceilings));
     println!("  {:<34}{:>10}   {:<24}{}", "features", "threshold", "Dice", "average precision");
     let mut columns: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+    let mut thresholds = Vec::new();
     for (set, (name, (model, scores))) in names.iter().zip(fits).enumerate() {
         let kept: Vec<usize> = (0..train.meta.label.len()).filter(|i| !train.meta.ignore[*i]).collect();
         let train_scores: Vec<f64> = kept.iter().map(|i| model.score(train.features[set].row(*i))).collect();
         let train_tumour: Vec<u32> = kept.iter().map(|i| train.meta.tumour[*i]).collect();
         let train_weight: Vec<f32> = kept.iter().map(|i| train.meta.weight[*i]).collect();
         let threshold = dice_threshold(&train_scores, &train_tumour, &train_weight, brick_voxels);
+        thresholds.push(threshold);
         let (mut dices, mut precisions) = (Vec::new(), Vec::new());
         for (_, places) in &judged {
             let score: Vec<f64> = places.iter().map(|p| place_rows[*p].iter().map(|r| scores[*r]).sum::<f64>() / place_rows[*p].len() as f64).collect();
@@ -1139,7 +1163,7 @@ fn volume_report(
         std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
         println!("  per patient: {path}");
     }
-    Ok(())
+    Ok(thresholds)
 }
 
 pub fn probe_command(mut options: Options) -> Result<(), String> {
@@ -1605,7 +1629,10 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
 
     let per_patient = options.out.as_ref().map(|out| format!("{out}/brick-dice.tsv"));
 
-    volume_report("bricks", &token_names, &tokens_train, &tokens_test, &fits, brick_voxels, &names, per_patient, seed)?;
+    let thresholds = volume_report("bricks", &token_names, &tokens_train, &tokens_test, &fits, brick_voxels, &names, per_patient, seed)?;
+    if !fine_mini {
+        save_probe(&options, GRID, &token_names, &fits, &thresholds)?;
+    }
 
     // Clip scores from token scores: the best token, and the best eight.
     println!("clips that overlap the lungs, scored from their tokens' probe scores (held out)");
@@ -1651,7 +1678,10 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             seed,
         );
         let per_patient = options.out.as_ref().map(|out| format!("{out}/fine-brick-dice.tsv"));
-        volume_report("fine bricks", &fine_names, &fine_train, &fine_test, &fits, fine_voxels, &names, per_patient, seed)?;
+        let thresholds = volume_report("fine bricks", &fine_names, &fine_train, &fine_test, &fits, fine_voxels, &names, per_patient, seed)?;
+        if fine_mini {
+            save_probe(&options, FINE, &fine_names, &fits, &thresholds)?;
+        }
         if let (Some(out), false) = (&options.out, options.patients.is_empty()) {
             write_scores(&format!("{out}/fine-token-scores.tsv"), out, &fine_names, &fine_test, &fits, &names, &options.patients)?;
         }
