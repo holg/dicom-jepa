@@ -2053,3 +2053,45 @@ parameters on the teacher's own grid, fine-brick Dice 0.21 to 0.22 and
 average precision 0.41 to 0.42 at eight to nine times position alone,
 and nothing lost when its tokens are averaged back. Each such run costs
 about six hours against one and a half.
+
+## 2026-12-26 · Runs M and M12 (a 384-wide student on the fine grid), and two readings without training, set up
+
+No result on held-out patients yet.
+
+Width helped average precision on the token grid (runs L, L2) and the
+fine grid gives the teacher's own bricks (runs K12, K12b). The two are
+combined. Measured on the training patients of the smoke set: 20 steps
+of `distill --patch 8 --width 384` take 4.2 s a step (10,795,392
+parameters, 38 GB peak there), so 12,000 steps take about 14 hours.
+
+Set before the runs:
+
+- Run M: `distill --patch 8 --width 384` on the fine cache of 4,533
+  clips, batch 16, peak learning rate 5e-4 with warm-up over a tenth of
+  the steps and cosine decay to a tenth of the peak, seed 1, the binary
+  of runs K to K12b, with 6,000 steps. About 7 hours. Its comparison is
+  run K: the same seed, the same 6,000 steps, width 192.
+- Run M12: the same with 12,000 steps, after it. Its comparison is run
+  K12.
+- After each: `align`; `probe --out`; `paired` on the fine bricks
+  against its comparison and against the teacher; on the coarse bricks
+  against run L (384 wide, patches of 16, seed 1) and the teacher.
+- Read as: the wider fine student is called better than its comparison
+  in a measure only if the interval of the difference, patient by
+  patient, excludes zero. It is one seed; a second is not set up, and
+  "better" here is said with that.
+
+Two readings of files that exist, no training:
+
+- Fine bricks, runs K12 and K12b against frozen V-JEPA 2 and frozen
+  CT-FM, patient by patient (`paired` on the fine-brick files of
+  2026-12-23). The student is called ahead of, or behind, one of them
+  in a measure only if both seeds agree in sign with intervals that
+  exclude zero.
+- `clinical` with the patient rows of runs K12 and K12b beside those of
+  V-JEPA 2, V-JEPA 2.1 and CT-FM, and a Cox model (to be built: ridge
+  penalty chosen by cross-validation inside the training patients,
+  held-out concordance) beside the logistic one. A set of features is
+  said to add to tumour volume, age and sex only if its held-out
+  difference to them has an interval that excludes zero; for the
+  student, in both seeds.
