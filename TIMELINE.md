@@ -2162,3 +2162,60 @@ concordance with the time of death:
 
 Survival and staging are closed for this collection and this split: the
 question needs more patients, not another model.
+
+## 2026-12-26 · Run M: twice the width on the fine grid is better than run K on fine bricks, in Dice and in average precision
+
+Run M as set up above: `distill --patch 8 --width 384`, 6,000 steps,
+seed 1, 10,795,392 parameters. 5 h 1 min (3.0 s a step, faster than the
+4.2 s measured on the smoke set), 48.8 GB peak. Loss 1.82 to 0.32,
+cosine to the teacher +0.933 (run K: +0.917 at the same step count).
+
+Fine bricks, 80 held-out patients, patient by patient:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| Run K (192 wide, 2.7 M, 6,000 steps) | 0.200 [0.16, 0.25] | 0.375 [0.31, 0.44] |
+| Run M (384 wide, 10.8 M, 6,000 steps) | 0.226 [0.18, 0.28] | 0.456 [0.39, 0.52] |
+| V-JEPA 2.1, frozen | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| M minus K | +0.026 [+0.002, +0.051] | +0.081 [+0.053, +0.110] |
+| M minus V-JEPA 2.1 | -0.035 [-0.069, -0.003] | -0.074 [-0.112, -0.037] |
+| K minus V-JEPA 2.1 | -0.060 [-0.096, -0.025] | -0.155 [-0.199, -0.114] |
+
+Fine-brick AUROC 0.976 [0.96, 0.99]; position 0.871.
+
+Averaged back onto the token grid (bricks of 16 pixels), against run L
+(384 wide with patches of 16, 6,000 steps) and the teacher:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| Run L | 0.122 [0.09, 0.16] | 0.509 [0.42, 0.59] |
+| Run M | 0.129 [0.09, 0.16] | 0.570 [0.49, 0.65] |
+| V-JEPA 2.1, frozen | 0.153 [0.12, 0.19] | 0.636 [0.55, 0.71] |
+| M minus L | +0.007 [-0.003, +0.019] | +0.061 [+0.016, +0.108] |
+| M minus V-JEPA 2.1 | -0.024 [-0.042, -0.006] | -0.066 [-0.111, -0.025] |
+
+Matching anatomy: 24.0 mm median, 59.5 % within 30 mm, rank correlation
++0.908 (run L: 24.0 mm, 61.8 %, +0.925). Clips with tumour 0.779
+[0.73, 0.82] (run L: 0.834). Tokens 0.976 (run L: 0.968).
+
+Reading, by the rule set before the run:
+
+- Run M is better than run K on fine bricks: both intervals exclude
+  zero, Dice by a little (+0.026, lower end +0.002) and average
+  precision clearly (+0.081). Width and the fine grid add up.
+- It is still behind the teacher in both measures on both grids. On
+  fine bricks it reaches 0.87 of the teacher's Dice and 0.86 of its
+  average precision; run K reached 0.77 and 0.71. About half the
+  distance in average precision is closed, at four times the
+  parameters of run K and 1/28 of the teacher's.
+- Averaged back onto the token grid it is better than run L in average
+  precision (+0.061) and not shown to differ in Dice.
+- The clip-level probe is lower than run L's (0.779 against 0.834);
+  that comparison was not set before the run and is only noted.
+- Not a paired comparison set beforehand: run M at 6,000 steps reads
+  0.226 and 0.456 where run K12 (192 wide, 12,000 steps) reads 0.212
+  and 0.415. Run M12 against K12 is the comparison that was set.
+- One seed.
+
+Run M12 (12,000 steps) started at 06:28 and takes about ten hours at
+this speed.

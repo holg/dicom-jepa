@@ -185,6 +185,18 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   gives what the student with patches of 16 gives; a gain in average
   precision there (+0.04, +0.03) is clear of zero in one seed of two.
   It trains in about six hours against one and a half.
+- Both together (`distill --patch 8 --width 384`, 10.8 M parameters,
+  6,000 steps) give fine-brick Dice 0.23 and average precision 0.46,
+  against 0.20 and 0.38 for the 192-wide student at the same steps (both
+  differences clear of zero patient by patient) and 0.26 and 0.53 for
+  V-JEPA 2.1, which stays ahead. One seed.
+- On fine bricks the 2.7 M student is level with frozen V-JEPA 2 (0.20
+  and 0.39) and ahead of frozen CT-FM in Dice (0.18; +0.03 and +0.04 in
+  two seeds, clear of zero), with CT-FM probed on its own coarser grid.
+- For survival (`clinical`, a ridge Cox model) no encoder adds to tumour
+  volume, age and sex on the 80 held-out patients: not the students, not
+  V-JEPA 2, V-JEPA 2.1 or CT-FM. The reference itself reaches a
+  concordance of 0.54.
 - A student twice as wide (`distill --width 384`, 11.2 M parameters) on
   the token grid raises brick average precision from 0.47 to 0.51 (0.46
   to 0.52 with a second seed; both differences clear of zero patient by
