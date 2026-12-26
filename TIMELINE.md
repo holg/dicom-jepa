@@ -2257,3 +2257,52 @@ collection (radiotherapy planning CT of lung cancer, 3 mm slices, 512 x
 512), not how large a tumour is, and not whether there is one: every
 patient here has one. Research output on public data; not a medical
 device, not for diagnosis.
+
+## 2026-12-26 · Run M12: at 12,000 steps the wide fine student is level with V-JEPA 2.1 in fine-brick Dice, and still behind in average precision
+
+Run M12 as set up on 2026-12-26: `distill --patch 8 --width 384`, 12,000
+steps, seed 1, 10,795,392 parameters. 9 h 58 min, 48.8 GB peak. Loss
+1.82 to 0.27, cosine to the teacher +0.948 (run M at 6,000 steps:
++0.933).
+
+Fine bricks, 80 held-out patients, patient by patient:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| Run K12 (192 wide, 2.7 M, 12,000 steps) | 0.212 [0.17, 0.26] | 0.415 [0.35, 0.48] |
+| Run M12 (384 wide, 10.8 M, 12,000 steps) | 0.255 [0.21, 0.30] | 0.479 [0.41, 0.55] |
+| V-JEPA 2.1, frozen | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| M12 minus K12 | +0.043 [+0.022, +0.065] | +0.064 [+0.037, +0.091] |
+| M12 minus V-JEPA 2.1 | -0.006 [-0.029, +0.017] | -0.051 [-0.091, -0.012] |
+
+Fine-brick AUROC 0.977 [0.96, 0.99].
+
+Averaged back onto the token grid, against run L and the teacher:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| Run L | 0.122 [0.09, 0.16] | 0.509 [0.42, 0.59] |
+| Run M12 | 0.126 [0.09, 0.16] | 0.565 [0.48, 0.64] |
+| V-JEPA 2.1, frozen | 0.153 [0.12, 0.19] | 0.636 [0.55, 0.71] |
+| M12 minus L | +0.005 [-0.010, +0.020] | +0.056 [+0.015, +0.099] |
+| M12 minus V-JEPA 2.1 | -0.027 [-0.046, -0.008] | -0.071 [-0.108, -0.036] |
+
+Matching anatomy: 24.0 mm median, 59.9 % within 30 mm, rank correlation
++0.918. Clips with tumour 0.846 [0.81, 0.88]; tokens 0.974.
+
+Reading, by the rule set before the run:
+
+- Run M12 is better than run K12 on fine bricks in both measures; both
+  intervals exclude zero.
+- Against the teacher on fine bricks, Dice is not shown to differ
+  (-0.006, interval from -0.029 to +0.017): the student is level there
+  within about 0.03, which is not the same as equal. Average precision
+  is still behind (-0.051, interval clear of zero): the teacher ranks
+  the bricks better than the threshold alone shows.
+- Averaged back onto the token grid it is behind the teacher in both
+  measures, and ahead of run L in average precision only.
+- Against run M (6,000 steps, not a comparison set beforehand): 0.226
+  to 0.255 and 0.456 to 0.479.
+- One seed. With 10.8 M parameters against about 300 M, on this
+  collection and this probe; nothing here says the student would follow
+  the teacher on another task.
