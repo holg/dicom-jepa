@@ -2095,3 +2095,70 @@ Two readings of files that exist, no training:
   said to add to tumour volume, age and sex only if its held-out
   difference to them has an interval that excludes zero; for the
   student, in both seeds.
+
+## 2026-12-26 · The fine student is level with frozen V-JEPA 2 and ahead of CT-FM in fine-brick Dice; no encoder adds to volume, age and sex for survival
+
+Both readings as set up; no training. Run M was training meanwhile.
+
+Fine bricks, patient by patient, 80 held-out patients (`paired`):
+
+| | Brick Dice | Brick average precision |
+|---|---|---|
+| Run K12 (2.7 M parameters) | 0.212 [0.17, 0.26] | 0.415 [0.35, 0.48] |
+| Run K12b | 0.221 [0.18, 0.27] | 0.411 [0.35, 0.48] |
+| V-JEPA 2 ViT-L, frozen | 0.201 [0.16, 0.24] | 0.391 [0.34, 0.45] |
+| CT-FM, frozen | 0.178 [0.14, 0.22] | 0.370 [0.31, 0.44] |
+| Run K12 minus V-JEPA 2 | +0.010 [-0.019, +0.040] | +0.024 [-0.006, +0.053] |
+| Run K12b minus V-JEPA 2 | +0.020 [-0.008, +0.049] | +0.019 [-0.011, +0.049] |
+| Run K12 minus CT-FM | +0.034 [+0.006, +0.065] | +0.044 [-0.006, +0.094] |
+| Run K12b minus CT-FM | +0.044 [+0.014, +0.076] | +0.040 [-0.011, +0.091] |
+
+- Against V-JEPA 2: not ahead and not behind. All four differences are
+  positive and all four intervals include zero.
+- Against CT-FM: ahead in Dice in both seeds with intervals clear of
+  zero; not shown in average precision. CT-FM's features are on its own
+  coarser grid and are spread onto these bricks (entry of 2026-12-23),
+  so this is CT-FM as probed here, not CT-FM at its best.
+
+`clinical` now also fits a Cox model: proportional hazards with a ridge
+penalty on standardised features, all follow-up used (335 training
+patients, 295 died; 80 held out, 73 died), the penalty chosen by
+five-fold concordance inside the patients fitted on. Held-out
+concordance with the time of death:
+
+| Features | Cox, held out | Minus volume, age and sex |
+|---|---|---|
+| Age and sex | 0.515 [0.44, 0.59] | -0.024 [-0.07, +0.03] |
+| Tumour volume (log) | 0.554 [0.47, 0.62] | +0.015 [-0.04, +0.07] |
+| Tumour volume, age and sex | 0.539 [0.46, 0.61] | |
+| Run K12: thorax | 0.543 [0.46, 0.62] | +0.004 [-0.09, +0.09] |
+| Run K12: tumour | 0.562 [0.48, 0.64] | +0.023 [-0.08, +0.13] |
+| Run K12b: thorax | 0.557 [0.48, 0.63] | +0.018 [-0.06, +0.10] |
+| Run K12b: tumour | 0.526 [0.45, 0.60] | -0.013 [-0.08, +0.06] |
+| V-JEPA 2: thorax | 0.569 [0.48, 0.65] | +0.030 [-0.05, +0.12] |
+| V-JEPA 2: tumour | 0.551 [0.46, 0.63] | +0.012 [-0.07, +0.10] |
+| V-JEPA 2.1: thorax | 0.585 [0.50, 0.66] | +0.046 [-0.04, +0.13] |
+| V-JEPA 2.1: tumour | 0.523 [0.43, 0.60] | -0.016 [-0.09, +0.06] |
+| CT-FM: thorax | 0.622 [0.55, 0.69] | +0.083 [+0.00, +0.16] |
+| CT-FM: tumour | 0.535 [0.45, 0.61] | -0.004 [-0.10, +0.10] |
+
+- By the rule, no set of features adds to tumour volume, age and sex:
+  not the student in either seed, and not the encoders it was compared
+  with. The Cox model changes nothing against the logistic fit of
+  2026-12-23.
+- CT-FM's thorax row is the one at the edge: +0.083 with an interval
+  that starts at zero to two places. Out of fold on the training
+  patients the same row is +0.001 [-0.05, +0.04], and it is one of ten
+  encoder rows. It is not claimed.
+- The reference itself is weak here: volume, age and sex reach 0.54
+  held out and 0.58 out of fold. With 80 held-out patients an interval
+  is about 0.08 either way; a gain of the size seen in published
+  radiomics on this collection would not show.
+- Logistic fits with the students' rows (death within two years,
+  overall stage III, T3 or T4, nodes involved): no held-out difference
+  to volume, age and sex has an interval clear of zero in either seed.
+  The nearest is overall stage from the tumour row, +0.080
+  [-0.06, +0.23] and +0.073 [-0.08, +0.22].
+
+Survival and staging are closed for this collection and this split: the
+question needs more patients, not another model.

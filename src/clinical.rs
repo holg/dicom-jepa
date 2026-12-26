@@ -5,7 +5,8 @@
 //! the mean token weighted by the tumour inside it. This command reads
 //! those rows beside a table of stage and survival (for NSCLC-Radiomics
 //! the collection's `Lung1.clinical` table) and fits one logistic
-//! regression per question and feature set. No image is read.
+//! regression per question and feature set, and a Cox model for the time
+//! of death. No image is read.
 //!
 //! Each question is scored twice: out of fold on the training patients
 //! (five folds, the penalty chosen inside each, the score taken inside each
@@ -330,7 +331,229 @@ pub fn clinical_command(options: Options) -> Result<(), String> {
             }
         }
     }
+    cox_report(&sets, &cases, &held, REFERENCE, seed);
     Ok(())
+}
+
+/// Penalties tried for the Cox model, largest first: of two that do
+/// equally well the larger is kept.
+const COX_PENALTIES: [f64; 5] = [10.0, 1.0, 0.1, 0.01, 0.001];
+
+/// Cox's proportional hazards with a ridge penalty: a linear risk score
+/// from features standardised on the patients fitted on.
+struct Cox {
+    mean: Vec<f64>,
+    scale: Vec<f64>,
+    weights: Vec<f64>,
+}
+
+impl Cox {
+    fn score(&self, row: &[f32]) -> f64 {
+        row.iter().zip(&self.mean).zip(&self.scale).zip(&self.weights).map(|(((x, m), s), w)| w * (*x as f64 - m) / s).sum()
+    }
+}
+
+/// The negative partial log-likelihood per death, and its gradient in the
+/// scores. Patients with the same day share one risk set (Breslow).
+fn partial_likelihood(eta: &[f64], days: &[f64], dead: &[bool]) -> (f64, Vec<f64>) {
+    let mut order: Vec<usize> = (0..eta.len()).collect();
+    order.sort_by(|a, b| days[*b].total_cmp(&days[*a]));
+    let top = eta.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let risk: Vec<f64> = eta.iter().map(|e| (e - top).exp()).collect();
+    let deaths = dead.iter().filter(|d| **d).count().max(1) as f64;
+    // Latest day first: the sum over everybody still followed that day.
+    let (mut loss, mut at_risk) = (0f64, 0f64);
+    let mut groups: Vec<(usize, usize, f64)> = Vec::new();
+    let mut start = 0;
+    while start < order.len() {
+        let mut end = start;
+        while end < order.len() && days[order[end]] == days[order[start]] {
+            at_risk += risk[order[end]];
+            end += 1;
+        }
+        let died = order[start..end].iter().filter(|i| dead[**i]).count() as f64;
+        for i in order[start..end].iter().filter(|i| dead[**i]) {
+            loss -= eta[*i] - top - at_risk.ln();
+        }
+        groups.push((start, end, died / at_risk));
+        start = end;
+    }
+    // Earliest day first: each patient is in the risk set of every death
+    // up to their own day.
+    let mut gradient = vec![0f64; eta.len()];
+    let mut seen = 0f64;
+    for (start, end, share) in groups.iter().rev() {
+        seen += share;
+        for i in &order[*start..*end] {
+            gradient[*i] = (risk[*i] * seen - dead[*i] as u8 as f64) / deaths;
+        }
+    }
+    (loss / deaths, gradient)
+}
+
+/// A fit on the rows `rows` of `x`: gradient descent with a step that is
+/// halved until the loss falls.
+fn fit_cox(x: &Rows, rows: &[usize], days: &[f64], dead: &[bool], penalty: f64) -> Cox {
+    let (n, width) = (rows.len(), x.width);
+    let mut mean = vec![0f64; width];
+    let mut scale = vec![0f64; width];
+    for i in rows {
+        for (m, v) in mean.iter_mut().zip(x.row(*i)) {
+            *m += *v as f64 / n as f64;
+        }
+    }
+    for i in rows {
+        for ((s, m), v) in scale.iter_mut().zip(&mean).zip(x.row(*i)) {
+            *s += (*v as f64 - m).powi(2) / n as f64;
+        }
+    }
+    for s in &mut scale {
+        *s = s.sqrt().max(1e-6);
+    }
+    let z: Vec<f64> = rows.iter().flat_map(|i| x.row(*i).iter().zip(&mean).zip(&scale).map(|((v, m), s)| (*v as f64 - m) / s)).collect();
+    let (days, dead): (Vec<f64>, Vec<bool>) = rows.iter().map(|i| (days[*i], dead[*i])).unzip();
+    let loss_at = |w: &[f64]| -> (f64, Vec<f64>) {
+        let eta: Vec<f64> = z.chunks(width).map(|row| row.iter().zip(w).map(|(a, b)| a * b).sum()).collect();
+        let (loss, in_eta) = partial_likelihood(&eta, &days, &dead);
+        let mut gradient: Vec<f64> = w.iter().map(|w| penalty * w).collect();
+        for (row, g) in z.chunks(width).zip(&in_eta) {
+            for (out, v) in gradient.iter_mut().zip(row) {
+                *out += g * v;
+            }
+        }
+        (loss + 0.5 * penalty * w.iter().map(|w| w * w).sum::<f64>(), gradient)
+    };
+    let mut weights = vec![0f64; width];
+    let (mut loss, mut gradient) = loss_at(&weights);
+    let mut step = 1.0 / width as f64;
+    for _ in 0..300 {
+        let square: f64 = gradient.iter().map(|g| g * g).sum();
+        if square < 1e-12 {
+            break;
+        }
+        let mut moved = false;
+        for _ in 0..30 {
+            let trial: Vec<f64> = weights.iter().zip(&gradient).map(|(w, g)| w - step * g).collect();
+            let (trial_loss, trial_gradient) = loss_at(&trial);
+            if trial_loss <= loss - 0.25 * step * square {
+                (weights, loss, gradient) = (trial, trial_loss, trial_gradient);
+                step *= 2.0;
+                moved = true;
+                break;
+            }
+            step *= 0.5;
+        }
+        if !moved {
+            break;
+        }
+    }
+    Cox { mean, scale, weights }
+}
+
+/// Scores of the rows `test` from a Cox fit on the rows `train`, with the
+/// penalty that gives the best mean concordance over folds of `train`.
+fn cox_and_score(x: &Rows, days: &[f64], dead: &[bool], train: &[usize], test: &[usize]) -> (Vec<f64>, f64) {
+    let pick = |rows: &[usize]| -> (Vec<f64>, Vec<bool>) { rows.iter().map(|i| (days[*i], dead[*i])).unzip() };
+    let mut best = (f64::NEG_INFINITY, COX_PENALTIES[0]);
+    for penalty in COX_PENALTIES {
+        let mut folds = Vec::new();
+        for fold in 0..FOLDS {
+            let inside: Vec<usize> = train.iter().enumerate().filter(|(at, _)| at % FOLDS != fold).map(|(_, i)| *i).collect();
+            let outside: Vec<usize> = train.iter().enumerate().filter(|(at, _)| at % FOLDS == fold).map(|(_, i)| *i).collect();
+            let model = fit_cox(x, &inside, days, dead, penalty);
+            let scores: Vec<f64> = outside.iter().map(|i| model.score(x.row(*i))).collect();
+            let (d, e) = pick(&outside);
+            let c = concordance(&scores, &d, &e);
+            if c.is_finite() {
+                folds.push(c);
+            }
+        }
+        let mean = folds.iter().sum::<f64>() / folds.len().max(1) as f64;
+        if mean > best.0 {
+            best = (mean, penalty);
+        }
+    }
+    let model = fit_cox(x, train, days, dead, best.1);
+    (test.iter().map(|i| model.score(x.row(*i))).collect(), best.1)
+}
+
+/// The Cox section: concordance with the time of death, out of fold and
+/// held out, per feature set and against the set at `reference`.
+fn cox_report(sets: &[(String, Rows)], cases: &[&Case], held: &[bool], reference: usize, seed: u64) {
+    let rows: Vec<usize> = (0..cases.len()).filter(|i| cases[*i].days.is_some()).collect();
+    let days: Vec<f64> = cases.iter().map(|c| c.days.unwrap_or(0.0)).collect();
+    let dead: Vec<bool> = cases.iter().map(|c| c.dead).collect();
+    let train: Vec<usize> = rows.iter().copied().filter(|i| !held[*i]).collect();
+    let test: Vec<usize> = rows.iter().copied().filter(|i| held[*i]).collect();
+    let deaths = |rows: &[usize]| rows.iter().filter(|i| dead[**i]).count();
+    println!("time of death, Cox model with a ridge penalty (all follow-up used; penalty by {FOLDS}-fold concordance inside the patients fitted on)");
+    println!("  training patients: {}, {} died; held out: {}, {} died", train.len(), deaths(&train), test.len(), deaths(&test));
+    let scored: Vec<(Vec<f64>, Vec<f64>, f64)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = sets
+            .iter()
+            .map(|(_, x)| {
+                let (train, test, days, dead) = (&train, &test, &days, &dead);
+                scope.spawn(move || {
+                    let mut out_of_fold = vec![0f64; train.len()];
+                    for fold in 0..FOLDS {
+                        let inside: Vec<usize> = (0..train.len()).filter(|i| i % FOLDS != fold).map(|i| train[i]).collect();
+                        let outside: Vec<usize> = (0..train.len()).filter(|i| i % FOLDS == fold).collect();
+                        let rows: Vec<usize> = outside.iter().map(|i| train[*i]).collect();
+                        let (scores, _) = cox_and_score(x, days, dead, &inside, &rows);
+                        for (at, score) in outside.iter().zip(scores) {
+                            out_of_fold[*at] = score;
+                        }
+                    }
+                    let (scores, penalty) = cox_and_score(x, days, dead, train, test);
+                    (out_of_fold, scores, penalty)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a Cox fit panicked")).collect()
+    });
+    let (train_ids, test_ids): (Vec<usize>, Vec<usize>) = ((0..train.len()).collect(), (0..test.len()).collect());
+    let whole = |scores: &[f64], rows: &[usize], side: &[usize]| -> f64 {
+        let picked: Vec<f64> = rows.iter().map(|i| scores[*i]).collect();
+        let (d, e): (Vec<f64>, Vec<bool>) = rows.iter().map(|i| (days[side[*i]], dead[side[*i]])).unzip();
+        concordance(&picked, &d, &e)
+    };
+    // Out of fold each fold has its own fit: the concordance is taken
+    // inside each fold and averaged.
+    let folded = |scores: &[f64], rows: &[usize]| -> f64 {
+        let folds: Vec<f64> = (0..FOLDS)
+            .map(|fold| whole(scores, &rows.iter().copied().filter(|i| i % FOLDS == fold).collect::<Vec<_>>(), &train))
+            .filter(|v| v.is_finite())
+            .collect();
+        folds.iter().sum::<f64>() / folds.len().max(1) as f64
+    };
+    println!("  concordance with the time of death");
+    println!("  {:<42}{:>8}   {:<24}{}", "features", "penalty", "out of fold", "held out");
+    let mut resamples: Vec<[Vec<f64>; 2]> = Vec::new();
+    for ((set, _), (out_of_fold, scores, penalty)) in sets.iter().zip(&scored) {
+        let a = bootstrap(&train_ids, 1000, seed, &|rows| folded(out_of_fold, rows));
+        let b = bootstrap(&test_ids, 1000, seed, &|rows| whole(scores, rows, &test));
+        let ((alo, ahi), (blo, bhi)) = (interval(&a), interval(&b));
+        println!(
+            "  {set:<42}{penalty:>8}   {:<24}{}",
+            format!("{:.3} [{alo:.2}, {ahi:.2}]", folded(out_of_fold, &train_ids)),
+            format!("{:.3} [{blo:.2}, {bhi:.2}]", whole(scores, &test_ids, &test))
+        );
+        resamples.push([a, b]);
+    }
+    println!("  minus {}:", sets[reference].0);
+    for (at, (set, _)) in sets.iter().enumerate().filter(|(at, _)| *at != reference) {
+        let mut columns = Vec::new();
+        for side in 0..2 {
+            let value = match side {
+                0 => folded(&scored[at].0, &train_ids) - folded(&scored[reference].0, &train_ids),
+                _ => whole(&scored[at].1, &test_ids, &test) - whole(&scored[reference].1, &test_ids, &test),
+            };
+            let differences: Vec<f64> = resamples[at][side].iter().zip(&resamples[reference][side]).map(|(a, b)| a - b).collect();
+            let (lo, hi) = interval(&differences);
+            columns.push(format!("{value:+.3} [{lo:+.2}, {hi:+.2}]"));
+        }
+        println!("  {set:<42}{:>8}   {:<24}{}", "", columns[0], columns[1]);
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +590,40 @@ mod tests {
         assert_eq!(concordance(&[1.0, 1.0, 1.0, 1.0], &days, &dead), 0.5);
         assert_eq!(concordance(&[4.0, 1.0, 2.0, 3.0], &days, &dead), 0.75);
         assert!(concordance(&[1.0, 2.0], &[5.0, 6.0], &[false, false]).is_nan());
+    }
+
+    #[test]
+    fn cox_finds_the_feature_that_orders_the_deaths() {
+        // Forty patients; the first feature orders the days of death, the
+        // second is the same for everybody but one. Every fourth patient
+        // leaves follow-up alive.
+        let mut x = Rows::new(2);
+        let (mut days, mut dead) = (Vec::new(), Vec::new());
+        for i in 0..40 {
+            x.data.extend([i as f32, (i == 7) as u8 as f32]);
+            days.push(400.0 - 10.0 * i as f64);
+            dead.push(i % 4 != 0);
+        }
+        let rows: Vec<usize> = (0..40).collect();
+        let model = fit_cox(&x, &rows, &days, &dead, 0.01);
+        assert!(model.weights[0] > 1.0 && model.weights[0] > 10.0 * model.weights[1].abs(), "{:?}", model.weights);
+        let scores: Vec<f64> = rows.iter().map(|i| model.score(x.row(*i))).collect();
+        assert_eq!(concordance(&scores, &days, &dead), 1.0);
+        // A heavier penalty gives a smaller weight.
+        assert!(fit_cox(&x, &rows, &days, &dead, 10.0).weights[0] < model.weights[0]);
+        // The gradient in the scores sums to zero, and matches a difference.
+        let eta: Vec<f64> = (0..40).map(|i| (i as f64 * 0.37).sin()).collect();
+        let (loss, gradient) = partial_likelihood(&eta, &days, &dead);
+        assert!(gradient.iter().sum::<f64>().abs() < 1e-12);
+        let mut moved = eta.clone();
+        moved[5] += 1e-6;
+        let numeric = (partial_likelihood(&moved, &days, &dead).0 - loss) / 1e-6;
+        assert!((numeric - gradient[5]).abs() < 1e-5, "{numeric} {}", gradient[5]);
+        // Scores on rows left out come from the fit on the others.
+        let (train, test): (Vec<usize>, Vec<usize>) = rows.iter().partition(|i| *i % 5 != 0);
+        let (scores, _) = cox_and_score(&x, &days, &dead, &train, &test);
+        let (d, e): (Vec<f64>, Vec<bool>) = test.iter().map(|i| (days[*i], dead[*i])).unzip();
+        assert_eq!(concordance(&scores, &d, &e), 1.0);
     }
 
     #[test]
