@@ -1986,3 +1986,70 @@ Token grid, run K12's tokens averaged 2 x 2 (ceiling of Dice 0.287):
 - With 2.7 million parameters run K12 has about the coarse-grid numbers
   of the 384-wide runs L and L2 (Dice 0.12, average precision 0.51 and
   0.52), at about four times their training time.
+
+## 2026-12-26 · Run K12b: the second fine seed gives the same fine bricks; the gain when averaged back is not confirmed
+
+Run as set up; seed 2, read once on the 80 held-out patients.
+
+Training: 12,000 steps in 6 h 8 min (30.6 GB peak); loss 1.80 to 0.31,
+cosine to the teacher +0.936, effective rank 27.1 (run K12: 0.32,
++0.933, 27.4).
+
+Fine bricks (ceiling of Dice 0.518):
+
+| | AUROC | Brick Dice | Brick average precision |
+|---|---|---|---|
+| Position | 0.871 | 0.025 | 0.052 |
+| Run K (6,000 steps, seed 1) | 0.963 | 0.200 [0.16, 0.25] | 0.375 [0.31, 0.44] |
+| Run K12 (seed 1) | 0.971 [0.95, 0.98] | 0.212 [0.17, 0.26] | 0.415 [0.35, 0.48] |
+| Run K12b (seed 2) | 0.969 [0.95, 0.98] | 0.221 [0.18, 0.27] | 0.411 [0.35, 0.48] |
+| The teacher | 0.975 | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| Run K12b minus run K12 | | +0.010 [-0.009, +0.031] | -0.004 [-0.021, +0.013] |
+| Run K12b minus run K | | +0.021 [-0.002, +0.046] | +0.036 [+0.012, +0.063] |
+| Run K12 minus the teacher | | -0.049 [-0.080, -0.018] | -0.115 [-0.155, -0.077] |
+| Run K12b minus the teacher | | -0.039 [-0.069, -0.011] | -0.119 [-0.159, -0.080] |
+
+Token grid, the fine students' tokens averaged 2 x 2 (ceiling of Dice
+0.287):
+
+| | Alignment | Clips | Tokens | Brick Dice | Brick average precision |
+|---|---|---|---|---|---|
+| Run J (patches of 16, seed 1) | 24.0 mm; 60.8 %; +0.920 | 0.843 | 0.955 | 0.126 | 0.473 [0.39, 0.56] |
+| Run J2 (patches of 16, seed 2) | 24.0 mm; 61.0 %; +0.924 | 0.842 | 0.956 | 0.117 | 0.460 [0.38, 0.54] |
+| Run K12 (patches of 8, seed 1) | 27.0 mm; 58.5 %; +0.910 | 0.860 | 0.970 | 0.122 [0.09, 0.16] | 0.514 [0.43, 0.59] |
+| Run K12b (patches of 8, seed 2) | 24.0 mm; 59.0 %; +0.919 | 0.856 [0.82, 0.89] | 0.968 [0.95, 0.98] | 0.118 [0.09, 0.15] | 0.490 [0.41, 0.57] |
+| The teacher | 30.0 mm; 50.2 %; +0.815 | 0.851 | 0.975 | 0.153 | 0.636 [0.55, 0.71] |
+| Run K12 minus run J | | | | -0.004 [-0.016, +0.009] | +0.041 [+0.007, +0.077] |
+| Run K12b minus run J2 | | | | +0.000 [-0.012, +0.013] | +0.030 [-0.009, +0.069] |
+| Run K12b minus run K12 | | | | -0.004 [-0.015, +0.007] | -0.024 [-0.044, -0.006] |
+| Run K12b minus the teacher | | | | -0.035 [-0.052, -0.018] | -0.147 [-0.197, -0.100] |
+
+By the readings set before the runs:
+
+- Seed: on the fine bricks the two seeds differ by 0.010 in Dice and
+  0.004 in average precision, both intervals including zero. On the
+  token grid they differ by 0.024 in average precision with an interval
+  clear of zero. That is the size of what is being compared there.
+- Grid: averaged back onto the token grid the finer student is not
+  called better. Both seeds have the same sign in average precision
+  (+0.041 and +0.030), but the second seed's interval includes zero.
+  Dice is the same as with patches of 16 in both seeds. The finer
+  student is not worse either.
+- Against the teacher on the fine bricks, both seeds: about four fifths
+  of its Dice (0.21 and 0.22 against 0.26) and of its average precision
+  (0.42 and 0.41 against 0.53), behind on both with intervals clear of
+  zero.
+- Steps, with seed 2 against run K (seed 1, so the seed is mixed in):
+  the same picture as run K12, average precision better with an
+  interval clear of zero, Dice not.
+
+Corrected from the entry before: alignment at 27 mm is not a cost of the
+fine grid. Run K12b aligns at 24.0 mm, as the students with patches of
+16. The steps of this measure are the 3 mm between slices, and the
+share within 30 mm is 58.5 % and 59.0 % against 60.8 % to 62.3 %.
+
+What stands for the fine grid, in two seeds: a MiniJepa3D of 2.7 million
+parameters on the teacher's own grid, fine-brick Dice 0.21 to 0.22 and
+average precision 0.41 to 0.42 at eight to nine times position alone,
+and nothing lost when its tokens are averaged back. Each such run costs
+about six hours against one and a half.

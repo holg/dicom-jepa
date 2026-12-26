@@ -179,15 +179,18 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
 - With patches of 8 pixels (`cache-teacher --fine`, `distill --patch 8`)
   the distilled MiniJepa3D has the teacher's own grid, 16 x 16 tokens
   per slice pair, and is probed on the fine bricks of the table above:
-  brick Dice 0.20 and average precision 0.38 with 2.7 M parameters,
-  against 0.26 and 0.53 for V-JEPA 2.1 and 0.03 and 0.05 for position.
-  That run had 6,000 steps, half of the others, and one seed.
+  brick Dice 0.21 and average precision 0.42 with 2.7 M parameters (0.22
+  and 0.41 with a second seed), against 0.26 and 0.53 for V-JEPA 2.1 and
+  0.03 and 0.05 for position. Averaged back onto the token grid it
+  gives what the student with patches of 16 gives; a gain in average
+  precision there (+0.04, +0.03) is clear of zero in one seed of two.
+  It trains in about six hours against one and a half.
 - A student twice as wide (`distill --width 384`, 11.2 M parameters) on
   the token grid raises brick average precision from 0.47 to 0.51 (0.46
   to 0.52 with a second seed; both differences clear of zero patient by
   patient) and the token AUROC from 0.96 to 0.97. Brick Dice stays at
   0.12 and matching anatomy at 24 mm.
-- One seed per configuration throughout.
+- One seed per configuration, except where a second is named.
 
 ### SADL, an ablation
 
