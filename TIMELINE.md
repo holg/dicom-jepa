@@ -2339,3 +2339,45 @@ running. `/usr/bin/time -l`; the three runs agree to 0.1 s and 0.03 GB.
   trained; alone it is 1.0 s.
 - Four times the parameters cost half as much time again and 1.7 GB
   more at peak. Reading the scan is a third of the time for either.
+
+## 2026-12-26 · Run M12b (a second seed of the 384-wide student on the fine grid), set up
+
+No result on held-out patients yet.
+
+Run M12 is one seed. Its gains over the 192-wide fine student and its
+fine-brick Dice level with the teacher are tested with a second
+initialisation.
+
+Set before the run:
+
+- Run M12b: run M12 with seed 2 and nothing else changed.
+  `distill --patch 8 --width 384` (10,795,392 parameters; the layer from
+  384 to 1024 is used in training only and not saved), the fine cache
+  of V-JEPA 2.1 tokens for the 336 training patients (windows
+  soft+lung+bone, no augmentation), batch 16, peak learning rate 5e-4
+  with warm-up over a tenth of the steps and cosine decay to a tenth of
+  the peak, 12,000 steps, the training binary of runs K to M12. About
+  ten hours and 48.8 GB at peak.
+- After it: `align` and `probe --out` on the 80 held-out patients, with
+  the binary that also writes `probe.txt` (its tables were checked to
+  be those of the training binary on runs K12 and M12). `paired` on
+  fine bricks, Dice and average precision, patient by patient with
+  intervals from resampling patients: M12b against K12b (seed 2, 192
+  wide), against frozen V-JEPA 2.1, and against M12.
+- Averaged back onto the token grid, as an observation and not a test:
+  matching anatomy (median error, rank correlation), clips, tokens,
+  brick Dice and average precision, with `paired` against the teacher
+  and M12.
+
+The reading, set now:
+
+- The 384-wide fine student is called reliably better than the
+  192-wide one only if M12b minus K12b excludes zero in both fine-brick
+  Dice and fine-brick average precision, as M12 minus K12 did.
+- "Level with V-JEPA 2.1 in fine-brick Dice in two seeds" is written
+  only if the interval of M12b minus V-JEPA 2.1 in fine-brick Dice
+  includes zero and the interval of M12b minus M12 in fine-brick Dice
+  does not lie wholly below zero. Level means within the interval,
+  about 0.03, not equal.
+- Nothing is tuned on the held-out patients, and the numbers are
+  written down as they come.
