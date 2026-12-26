@@ -209,11 +209,12 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
 - `score` puts one CT through a saved encoder and the probe that
   `probe --out` wrote beside its tables, and gives a score per brick and
   the bricks at or above the threshold fixed on the training patients.
-  For a held-out patient it gives the probe's own scores. With the 2.7 M
-  student on patches of 8 a scan of 131 slices takes 1.4 s and 2.1 GB at
-  peak on an M2 Max. It is research output on public data, not a medical
-  device, and in 22 of the 80 held-out patients no brick it flags holds
-  tumour.
+  For a held-out patient it gives the probe's own scores. On an M2 Max
+  a scan of 131 slices takes 1.0 s and 2.2 GB at peak with the 2.7 M
+  student on patches of 8, and 1.5 s and 3.9 GB with the 10.8 M one. It
+  is research output on public data, not a medical device, and in 22 of
+  the 80 held-out patients (16 with the wider student) no brick it flags
+  holds tumour.
 - One seed per configuration, except where a second is named.
 
 ### SADL, an ablation

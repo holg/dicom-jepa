@@ -2306,3 +2306,36 @@ Reading, by the rule set before the run:
 - One seed. With 10.8 M parameters against about 300 M, on this
   collection and this probe; nothing here says the student would follow
   the teacher on another task.
+
+## 2026-12-26 · `score` with run M12 against run K12: time and memory
+
+No new result on held-out patients. `probe --out` was run again on run
+M12 with the binary that writes `probe.txt`; its log is the log of the
+run above line for line apart from timing (threshold 3.68).
+
+`score` on four held-out scans (LUNG1-368, -353 and -403 with 131 to 134
+slices, 15 clips each; LUNG1-350 with 104 slices, 12 clips), three runs
+each, the same binary and settings, Metal on an M2 Max with nothing else
+running. `/usr/bin/time -l`; the three runs agree to 0.1 s and 0.03 GB.
+
+| | Run K12 | Run M12 |
+|---|---|---|
+| Parameters | 2.7 M (192 wide) | 10.8 M (384 wide) |
+| Wall time, 131 to 134 slices | 1.0 s | 1.45 to 1.5 s |
+| Wall time, 104 slices | 0.9 s | 1.25 s |
+| of which: model / reading the scan / encoder and probe | 0.1 / 0.3 / 0.6 s | 0.2 / 0.3 / 0.9 s |
+| Encoder and probe per clip | about 40 ms | about 60 ms |
+| Maximum resident set size | 0.43 GB | 0.49 GB |
+| Peak memory footprint (with the GPU's share) | 2.2 GB | 3.9 GB |
+| Fine-brick Dice, 80 held-out patients | 0.212 | 0.255 |
+| Fine-brick average precision | 0.415 | 0.479 |
+| Held-out patients with Dice 0 | 22 | 16 |
+
+- Run M12 goes through `score` without a change: for LUNG1-368 its
+  5,402 bricks are the places of the probe's table and the largest
+  difference in score is 0.0001, the rounding of the table.
+- The times are printed to 0.1 s, so the per-clip figures are rough.
+  The 1.4 s given for run K12 on 2026-12-26 was measured while run M12
+  trained; alone it is 1.0 s.
+- Four times the parameters cost half as much time again and 1.7 GB
+  more at peak. Reading the scan is a third of the time for either.
