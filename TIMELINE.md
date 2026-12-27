@@ -2381,3 +2381,62 @@ The reading, set now:
   about 0.03, not equal.
 - Nothing is tuned on the held-out patients, and the numbers are
   written down as they come.
+
+## 2026-12-27 · Run M12b: the second seed confirms the width gain and the fine-brick Dice level with V-JEPA 2.1; average precision stays behind
+
+Run M12b as set up on 2026-12-26: run M12 with seed 2. 10 h 2 min,
+48.8 GB peak. Loss 1.83 to 0.26, cosine to the teacher +0.951 (M12:
++0.948).
+
+Fine bricks, 80 held-out patients, patient by patient:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| Run K12b (192 wide, seed 2) | 0.221 [0.18, 0.27] | 0.411 [0.35, 0.48] |
+| Run M12 (384 wide, seed 1) | 0.255 [0.21, 0.30] | 0.479 [0.41, 0.55] |
+| Run M12b (384 wide, seed 2) | 0.248 [0.20, 0.30] | 0.495 [0.43, 0.57] |
+| V-JEPA 2.1, frozen | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| M12b minus K12b | +0.027 [+0.006, +0.050] | +0.084 [+0.055, +0.112] |
+| M12b minus V-JEPA 2.1 | -0.012 [-0.039, +0.017] | -0.035 [-0.067, -0.002] |
+| M12b minus M12 | -0.006 [-0.025, +0.013] | +0.016 [-0.004, +0.037] |
+
+Fine-brick AUROC 0.977 [0.96, 0.99].
+
+Reading, by the rules set before the run:
+
+- Width gain confirmed: M12b minus K12b excludes zero in both
+  measures, as M12 minus K12 did. The 384-wide fine student is
+  reliably better than the 192-wide one on fine bricks, in two seeds.
+- Level with V-JEPA 2.1 in fine-brick Dice in two seeds: the interval
+  of M12b minus V-JEPA 2.1 includes zero (-0.039 to +0.017), and M12b
+  minus M12 does not lie below zero. Level means that a difference
+  larger than about 0.03 to 0.04 is not there; it does not mean equal,
+  and both seeds read below the teacher (-0.006, -0.012).
+- In fine-brick average precision the teacher stays ahead in both
+  seeds (-0.051 [-0.091, -0.012], -0.035 [-0.067, -0.002]): the gap is
+  about a third of what the 192-wide student left (-0.115, -0.119), and
+  in the second seed its interval ends just short of zero.
+- The two seeds do not differ in either measure.
+
+Averaged back onto the token grid, an observation and not a test:
+
+| | M12 | M12b | V-JEPA 2.1 |
+|---|---|---|---|
+| Matching anatomy, median | 24.0 mm | 24.0 mm | |
+| within 30 mm / rank correlation | 59.9 % / +0.918 | 60.5 % / +0.927 | |
+| Clips with tumour | 0.846 | 0.845 [0.81, 0.87] | |
+| Tokens | 0.974 | 0.977 [0.96, 0.99] | |
+| Brick Dice | 0.126 | 0.141 [0.11, 0.18] | 0.153 |
+| Brick average precision | 0.565 | 0.604 [0.52, 0.69] | 0.636 |
+
+M12b minus M12 there: Dice +0.015 [+0.003, +0.028], average precision
++0.039 [+0.012, +0.065]. M12b minus V-JEPA 2.1: -0.012 [-0.027,
++0.003] and -0.032 [-0.075, +0.010]; M12 was behind in both (-0.027,
+-0.071). So on the token grid the seeds differ, and whether the wide
+fine student is behind the teacher there is not settled by two seeds.
+
+What stands: a student of 10.8 M parameters, trained for ten hours on
+336 patients to give V-JEPA 2.1's tokens, marks the tumour on the
+teacher's grid with a Dice not shown to differ from the teacher's
+(about 300 M parameters), in two seeds, and ranks the bricks a little
+worse. On this collection, this split and this linear probe.

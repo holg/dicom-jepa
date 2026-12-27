@@ -193,7 +193,10 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   same steps (both differences clear of zero patient by patient) and
   0.26 and 0.53 for V-JEPA 2.1: in Dice the difference to the teacher is
   not shown (-0.006 [-0.03, +0.02]), in average precision the teacher
-  stays ahead (-0.05). One seed.
+  stays ahead (-0.05). A second seed gives 0.25 and 0.50 and reads the
+  same way: ahead of the 192-wide student in both, level with the
+  teacher in Dice (-0.012 [-0.04, +0.02]), behind in average precision
+  (-0.035 [-0.07, -0.00]).
 - On fine bricks the 2.7 M student is level with frozen V-JEPA 2 (0.20
   and 0.39) and ahead of frozen CT-FM in Dice (0.18; +0.03 and +0.04 in
   two seeds, clear of zero), with CT-FM probed on its own coarser grid.
