@@ -197,6 +197,11 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   same way: ahead of the 192-wide student in both, level with the
   teacher in Dice (-0.012 [-0.04, +0.02]), behind in average precision
   (-0.035 [-0.07, -0.00]).
+- V-JEPA 2.1 was trained at 384 pixels and is run at 256 above. At 384
+  (`--vjepa-size 384`, 3.4 times the time per clip) it gives fine-brick
+  Dice 0.28 and average precision 0.54; the difference to 256 is not
+  clear of zero patient by patient (+0.018 [-0.00, +0.04], +0.014
+  [-0.01, +0.04]).
 - On fine bricks the 2.7 M student is level with frozen V-JEPA 2 (0.20
   and 0.39) and ahead of frozen CT-FM in Dice (0.18; +0.03 and +0.04 in
   two seeds, clear of zero), with CT-FM probed on its own coarser grid.

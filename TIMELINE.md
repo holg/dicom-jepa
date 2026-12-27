@@ -2516,3 +2516,67 @@ Set before the run:
   the interval.
 - One seed. Nothing is tuned on the held-out patients, and the numbers
   are written down as they come.
+
+## 2026-12-27 · V-JEPA 2.1 at 384 pixels: not shown to be better than at 256 on fine bricks
+
+Part A as set up above, run once, nothing changed after the set-up.
+
+Cost on Metal (M2 Max, nothing else running):
+
+| | 256 pixels | 384 pixels |
+|---|---|---|
+| Tokens per clip | 8 x 16 x 16 = 2,048 | 8 x 24 x 24 = 4,608 |
+| `probe`, features of 415 patients (5,661 clips) | 3,487 s, 0.62 s per clip | 11,899 s, 2.10 s per clip |
+| `probe`, whole run | | 3 h 25 min, 16.6 GB peak |
+| `align`, 80 patients | | 1 h 21 min, 11.7 GB peak |
+
+Both far under the limits set for this part (12 hours, 70 GB).
+
+Fine bricks, 80 held-out patients, patient by patient:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| V-JEPA 2.1, 256 px | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] |
+| V-JEPA 2.1, 384 px | 0.278 [0.23, 0.32] | 0.544 [0.47, 0.61] |
+| 384 minus 256 | +0.018 [-0.001, +0.035] | +0.014 [-0.012, +0.037] |
+| Run M12 minus 384 | -0.024 [-0.050, +0.001] | -0.065 [-0.104, -0.026] |
+| Run M12b minus 384 | -0.030 [-0.060, +0.001] | -0.049 [-0.082, -0.014] |
+
+Fine-brick AUROC 0.982 [0.97, 0.99] at 384. 256 is ahead in Dice in
+25 of 80 patients and in average precision in 35 of 80; the rest are
+384 ahead or equal.
+
+Bricks on the token grid (8 x 8), an observation:
+
+| | Brick Dice | Average precision (68 patients) |
+|---|---|---|
+| V-JEPA 2.1, 256 px | 0.153 [0.12, 0.19] | 0.636 [0.55, 0.71] |
+| V-JEPA 2.1, 384 px | 0.156 [0.12, 0.19] | 0.663 [0.58, 0.74] |
+| 384 minus 256 | +0.003 [-0.006, +0.013] | +0.027 [-0.002, +0.056] |
+| Run M12 minus 384 | -0.030 [-0.051, -0.010] | -0.098 [-0.140, -0.057] |
+| Run M12b minus 384 | -0.015 [-0.033, +0.002] | -0.059 [-0.106, -0.013] |
+
+Matching anatomy (`align`, 80 held-out patients): median 30.0 mm at
+both sizes, 50.2 % within 30 mm at both, rank correlation +0.831 at
+384 against +0.815 at 256; in relative height 7.8 % against 8.1 %.
+Clips with tumour 0.850 [0.82, 0.88]; tokens 0.980 [0.97, 0.99].
+
+Reading, by the rule set before the run:
+
+- 384 pixels is not called better than 256. Neither interval of 384
+  minus 256 excludes zero on fine bricks: Dice +0.018 [-0.001,
+  +0.035], average precision +0.014 [-0.012, +0.037].
+- Every difference reads the same way, towards 384, and the Dice
+  interval ends at -0.001. So "no difference" is not shown either: a
+  gain of up to about 0.035 in Dice is within the interval, a loss is
+  not. With 80 patients this stays open.
+- For 3.4 times the time per clip. The teacher's numbers at 256 stay
+  the reference for the students, which learned from the 256 tokens;
+  the limit "trained at 384, run at 256" is now measured: at most a
+  few hundredths on these measures.
+- Against the 384 run the two wide students read as against the 256
+  one: in fine-brick Dice the intervals include zero, but only just
+  (ending at +0.001, both seeds 0.02 to 0.03 lower); in average
+  precision they are behind.
+- The 24 x 24 tokens were averaged onto 16 x 16 bricks. What 384 gives
+  on its own finer grid is not measured here.
