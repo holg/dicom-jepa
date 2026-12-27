@@ -167,6 +167,9 @@ pub fn cache_command(mut options: Options) -> Result<(), String> {
     let Big::Vjepa(model) = &encoder else {
         return Err("cache-teacher takes a V-JEPA encoder".into());
     };
+    if options.vjepa_size != 256 {
+        return Err("cache-teacher works at 256 pixels: the cache does not record another size".into());
+    }
     let c = MiniConfig::DEFAULT;
     let (gd, gh, gw) = c.grid();
     if model.config.grid() != 2 * GRID || (gh, gw) != (GRID, GRID) || c.frames / model.config.tubelet != gd {

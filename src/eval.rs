@@ -336,7 +336,12 @@ impl Big {
     pub(crate) fn tokens(&self, data: &[f32], frames: usize, layers: usize, head_chunk: usize, head_first: bool) -> Result<Vec<f32>, String> {
         let values = match self {
             Big::Vjepa(encoder) => {
-                encoder.forward(data, frames, MEAN, STD, head_chunk).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?
+                let own: Vec<f32> = encoder.forward(data, frames, MEAN, STD, head_chunk).into_data().try_to_vec().map_err(|e| format!("{e:?}"))?;
+                // At 384 pixels its 24 x 24 tokens per layer are averaged by area onto the bricks.
+                match encoder.config.grid() {
+                    FINE => own,
+                    grid => area_pooled(&own, grid, FINE, encoder.config.hidden),
+                }
             }
             Big::CtFm(encoder) => {
                 let side = self.image();
@@ -390,6 +395,42 @@ pub(crate) fn halved(rows: &[f32], width: usize) -> Vec<f32> {
     out
 }
 
+/// Rows on a `from x from` grid per layer (`width` values each) averaged by
+/// area onto a `to x to` grid over the same square: each new cell is the
+/// mean of the old cells under it, weighted by the area they share.
+pub(crate) fn area_pooled(rows: &[f32], from: usize, to: usize, width: usize) -> Vec<f32> {
+    let layers = rows.len() / (from * from * width);
+    // Per new cell along one side: the old cells it covers and the share of it each fills.
+    let ratio = from as f64 / to as f64;
+    let shares: Vec<Vec<(usize, f32)>> = (0..to)
+        .map(|t| {
+            let (lo, hi) = (t as f64 * ratio, (t + 1) as f64 * ratio);
+            (lo.floor() as usize..(hi.ceil() as usize).min(from))
+                .map(|i| (i, (((i + 1) as f64).min(hi) - (i as f64).max(lo)) / ratio))
+                .filter(|(_, share)| *share > 1e-9)
+                .map(|(i, share)| (i, share as f32))
+                .collect()
+        })
+        .collect();
+    let mut out = vec![0f32; layers * to * to * width];
+    for layer in 0..layers {
+        for r in 0..to {
+            for c in 0..to {
+                let at = ((layer * to + r) * to + c) * width;
+                for (i, wr) in &shares[r] {
+                    for (j, wc) in &shares[c] {
+                        let source = ((layer * from + i) * from + j) * width;
+                        for k in 0..width {
+                            out[at + k] += wr * wc * rows[source + k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Whether the stack's slices run from the head towards the feet.
 fn head_first(patient: &Patient) -> bool {
     let up = if patient.normal[2] >= 0.0 { 1.0 } else { -1.0 };
@@ -414,7 +455,11 @@ pub(crate) fn vjepa_encoder(options: &mut Options, device: &Device) -> Result<Op
     };
     let mut checkpoint =
         weights::Checkpoint::open(&path).map_err(|e| format!("{e}\n(fetch the weights with scripts/fetch-weights.sh)"))?;
-    let mut encoder = model::Encoder::load(&mut checkpoint, model::Config::VIT_L_256, device)?;
+    if options.vjepa_size != 256 && options.vjepa_lora.is_some() {
+        return Err("the adapters were trained at 256 pixels: --vjepa-size does not go with --vjepa-lora".into());
+    }
+    let config = model::Config { image: options.vjepa_size, ..model::Config::VIT_L_256 };
+    let mut encoder = model::Encoder::load(&mut checkpoint, config, device)?;
     if let Some(lora) = options.vjepa_lora.clone() {
         match crate::adapt::merge(&mut encoder, &lora, device)?.as_slice() {
             [one] => {
@@ -434,10 +479,15 @@ pub(crate) fn vjepa_input(options: &Options) -> String {
         return "HU from -1024 to 2048 as 0..1, one channel, 512 x 512 per slice, slices from the feet up".into();
     }
     let name = |w: &crate::volume::Window| format!("{}/{}", w.center, w.width);
-    match options.vjepa_windows.as_slice() {
+    let size = match options.vjepa_size {
+        256 => String::new(),
+        size => format!("; {size} x {size} pixels, its {} x {} tokens per slice pair averaged by area onto {FINE} x {FINE}", size / 16, size / 16),
+    };
+    let windows = match options.vjepa_windows.as_slice() {
         [] => format!("window {} copied to the three colour channels", name(&options.window)),
         windows => format!("windows {} as the three colour channels", windows.iter().map(name).collect::<Vec<_>>().join(", ")),
-    }
+    };
+    format!("{windows}{size}")
 }
 
 pub fn align_command(mut options: Options) -> Result<(), String> {
@@ -1185,7 +1235,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let vjepa = vjepa_encoder(&mut options, &device)?;
     if let Some(Big::Vjepa(encoder)) = &vjepa {
         let config = encoder.config;
-            if config.grid() != 2 * GRID || c.frames / config.tubelet != gd {
+            if c.frames / config.tubelet != gd {
                 return Err("V-JEPA 2 tokens do not pool onto the MiniJepa3D token grid".into());
             }
     }
@@ -1196,6 +1246,12 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
         (_, true) => "V-JEPA 2 ViT-L, adapted",
         (_, false) => "V-JEPA 2 ViT-L, frozen",
     };
+    // The column says so when V-JEPA is not given its usual 256 pixels.
+    let vjepa_name = match &vjepa {
+        Some(Big::Vjepa(e)) if e.config.image != 256 => format!("{vjepa_name}, {} px", e.config.image),
+        _ => vjepa_name.to_string(),
+    };
+    let vjepa_name = vjepa_name.as_str();
     let large = vjepa.as_ref().map_or(0, |e| e.image());
     let wide = vjepa.as_ref().map_or(0, |e| e.wide());
     let stride = options.stride.unwrap_or(8);
@@ -1702,6 +1758,60 @@ mod tests {
         assert!((auroc(&[0.1, 0.8, 0.2, 0.9], &labels) - 0.75).abs() < 1e-12);
         assert!((spearman(&[1.0, 2.0, 3.0], &[10.0, 100.0, 1000.0]) - 1.0).abs() < 1e-12);
         assert!((spearman(&[1.0, 2.0, 3.0], &[3.0, 2.0, 1.0]) + 1.0).abs() < 1e-12);
+    }
+
+    /// V-JEPA 2.1 at its 384 pixels on a clip of 16 slices: 8 x 24 x 24 tokens,
+    /// given to the probe as 8 x 16 x 16 bricks. Prints the time per clip.
+    #[test]
+    #[ignore = "needs tmp/weights/vjepa2.1-vitl-384.safetensors (scripts/fetch-weights.sh)"]
+    fn v21_at_384_gives_bricks_on_the_fine_grid() {
+        let (device, _) = crate::device();
+        let path = std::env::var("DICOM_JEPA_VJEPA21").unwrap_or("tmp/weights/vjepa2.1-vitl-384.safetensors".into());
+        let config = model::Config { image: 384, ..model::Config::VIT_L_256 };
+        assert_eq!((config.grid(), config.tokens(16)), (24, 8 * 24 * 24));
+        let encoder = model::Encoder::load(&mut weights::Checkpoint::open(&path).unwrap(), config, &device).unwrap();
+        let clip: Vec<f32> = (0..3 * 16 * 384 * 384).map(|i| ((i % 977) as f32 / 977.0 + (i / (384 * 384)) as f32 / 48.0) / 2.0).collect();
+        let own = encoder.forward(&clip, 16, MEAN, STD, 4);
+        assert_eq!(own.dims(), [8 * 24 * 24, 1024]);
+        let big = Big::Vjepa(encoder);
+        for round in 0..3 {
+            let started = Instant::now();
+            let rows = big.tokens(&clip, 16, 8, 4, false).unwrap();
+            println!("clip {round}: {:.2} s", started.elapsed().as_secs_f64());
+            assert_eq!(rows.len(), 8 * FINE * FINE * 1024);
+            assert!(rows.iter().all(|v| v.is_finite()));
+            assert_eq!(halved(&rows, 1024).len(), 8 * GRID * GRID * 1024);
+        }
+    }
+
+    #[test]
+    fn rows_of_24_average_by_area_onto_16_and_8() {
+        // Two layers, width 2: the value of a cell is its row, and its column.
+        let (from, width) = (24usize, 2usize);
+        let mut rows = Vec::new();
+        for _layer in 0..2 {
+            for cell in 0..from * from {
+                rows.extend([(cell / from) as f32, (cell % from) as f32]);
+            }
+        }
+        let fine = area_pooled(&rows, from, FINE, width);
+        assert_eq!(fine.len(), 2 * FINE * FINE * width);
+        assert!(fine.iter().all(|v| v.is_finite()));
+        // Brick 0 covers cell 0 and half of cell 1: (0 + 0.5 * 1) / 1.5.
+        assert!((fine[0] - 1.0 / 3.0).abs() < 1e-6);
+        // Brick 1 covers half of cell 1 and cell 2: (0.5 * 1 + 2) / 1.5, as its column.
+        assert!((fine[width + 1] - 5.0 / 3.0).abs() < 1e-6);
+        // The second layer is the first.
+        assert_eq!(fine[..FINE * FINE * width], fine[FINE * FINE * width..]);
+        // Halved again, a token is the plain mean of its 3 x 3 cells: rows 0, 1, 2.
+        let coarse = halved(&fine, width);
+        assert_eq!(coarse.len(), 2 * GRID * GRID * width);
+        assert!((coarse[0] - 1.0).abs() < 1e-6);
+        assert!((coarse[(GRID * GRID - 1) * width] - 22.0).abs() < 1e-5);
+        // The mean over all cells is kept, and a grid onto itself is unchanged.
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        assert!((mean(&fine) - mean(&rows)).abs() < 1e-4);
+        assert_eq!(area_pooled(&rows, from, from, width), rows);
     }
 
     #[test]

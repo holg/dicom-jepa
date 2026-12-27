@@ -2440,3 +2440,79 @@ What stands: a student of 10.8 M parameters, trained for ten hours on
 teacher's grid with a Dice not shown to differ from the teacher's
 (about 300 M parameters), in two seeds, and ranks the bricks a little
 worse. On this collection, this split and this linear probe.
+
+## 2026-12-27 · V-JEPA 2.1 at its own 384 pixels, and run M24 (24,000 steps), set up
+
+No result on held-out patients yet. Two parts, one after the other,
+never at the same time.
+
+### Part A: frozen V-JEPA 2.1 at 384 pixels
+
+Since 2026-12-22 the teacher's numbers carry the limit that this
+ViT-L was trained at 384 pixels and is run here at 256.
+
+What is new in the code, behind a flag that is off by default:
+
+- `--vjepa-size 384` (`align`, `probe`): each slice is resampled from
+  512 to 384 pixels with the bilinear resampling that makes the 256
+  input, and a clip of 16 slices gives 8 x 24 x 24 = 4,608 tokens. The
+  rotary positions stretch to the larger grid as in Meta's code; the
+  port was checked against it at 8 x 384 x 384 on 2026-12-22.
+- Pooling, fixed here before any held-out number: per layer the 24 x 24
+  tokens are averaged by area onto the 16 x 16 fine bricks. A brick is
+  1.5 tokens wide, so it takes one token whole and half of its
+  neighbour in each direction, with weights 2/3 and 1/3. The token grid
+  (8 x 8) is the 2 x 2 mean of those bricks as for every other encoder,
+  which is the plain mean of the 3 x 3 tokens under each. The clip
+  embedding for `align` is the mean of the bricks, which is the mean of
+  all tokens. The probes, the bricks, the labels and the thresholds
+  are those of the 256 run.
+- Bricks on the encoder's own 24 x 24 grid are not scored: 512 pixels
+  do not divide by 24, and the labels would need a new grid.
+- `cache-teacher` refuses the flag; the cache and every student stay
+  at 256.
+
+Smoke check on Metal, before the run: a synthetic clip takes 2.1 s
+(2.4 GB peak in the test); `align` on two real held-out patients, 60
+clips, runs in 119 s with 5.0 GB at peak. From that, `align` on 80
+patients is about 1.5 hours and `probe` on 415 about 4, under the
+limits set for this part (12 hours, 70 GB).
+
+Set before the run:
+
+- `align` and `probe --out` with `--vjepa
+  tmp/weights/vjepa2.1-vitl-384.safetensors --vjepa-windows
+  soft+lung+bone --vjepa-size 384`, 336 training patients for the
+  probe and 80 held out, beside the MiniJepa3D of the 256 run of
+  2026-12-23 (its columns are not read).
+- `paired` on fine bricks and on token-grid bricks, Dice and average
+  precision: 384 against 256, and against runs M12 and M12b.
+- 384 pixels is called better than 256 only if the interval of 384
+  minus 256 excludes zero in fine-brick Dice or in fine-brick average
+  precision. Two measures are looked at, so one of them clearing zero
+  by a little is weaker than it reads.
+- Not changed for 384: the students were trained on the teacher's
+  tokens at 256. If 384 is better, the students are compared with a
+  teacher they did not learn from, and that is said.
+
+### Part B: run M24
+
+- Run M12 with 24,000 steps and nothing else changed: `distill --patch
+  8 --width 384` (10,795,392 parameters), the fine cache of V-JEPA 2.1
+  tokens at 256 pixels for the 336 training patients, no augmentation,
+  batch 16, peak learning rate 5e-4, warm-up over a tenth of the steps
+  and cosine decay to a tenth of the peak over all 24,000, seed 1, the
+  training binary of runs K to M12b. About 20 hours, 48.8 GB at peak.
+- After it: `align`, `probe --out` on the 80 held-out patients;
+  `paired` on fine bricks against M12 (seed 1, 12,000 steps), M12b,
+  V-JEPA 2.1 at 256 and, if part A finished, at 384; on the token grid
+  against M12 and the teacher as an observation; and the number of
+  held-out patients with fine-brick Dice 0 (K12: 22, M12: 16).
+- Longer training is called a help only if M24 minus M12 excludes zero
+  in fine-brick average precision or fine-brick Dice.
+- M24 is called level with V-JEPA 2.1 (256) in fine-brick average
+  precision only if M24 minus V-JEPA 2.1 includes zero in both
+  fine-brick Dice and fine-brick average precision. Level means within
+  the interval.
+- One seed. Nothing is tuned on the held-out patients, and the numbers
+  are written down as they come.

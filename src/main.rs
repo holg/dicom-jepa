@@ -74,6 +74,8 @@ const USAGE: &str = "usage:
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
+                    [--vjepa-size 384]   V-JEPA at 384 pixels (24 x 24 tokens per slice pair, area-averaged onto the
+                    16 x 16 bricks) instead of 256; align and probe
                     [--ctfm file.safetensors]   CT-FM in place of V-JEPA (align and probe)
                     [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`,
@@ -155,6 +157,8 @@ struct Options {
     /// Three windows for the colour channels of V-JEPA 2; empty: `window`
     /// copied to all three.
     vjepa_windows: Vec<Window>,
+    /// Pixels per image side given to V-JEPA: 256, or 384 with `--vjepa-size`.
+    vjepa_size: usize,
     /// Weight of the SADL penalty in `train`; 0 leaves it out.
     sadl_weight: f32,
     sadl: sadl::SadlConfig,
@@ -224,6 +228,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         lora_blocks: 8,
         lora_rank: 8,
         vjepa_windows: Vec::new(),
+        vjepa_size: 256,
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
         var_weight: 0.0,
@@ -313,6 +318,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
             "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,
             "--sadl-target-q" => out.sadl.target_q = Some(value.parse().ok().filter(|v: &f64| *v > 0.0 && *v <= 1.0).ok_or("--sadl-target-q needs a number in 0..=1, above 0")?),
+            "--vjepa-size" => out.vjepa_size = Some(positive()?).filter(|s| [256, 384].contains(s)).ok_or("--vjepa-size is 256 or 384")?,
             "--vjepa-windows" => {
                 out.vjepa_windows = value
                     .split('+')
