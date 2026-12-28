@@ -197,6 +197,10 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   same way: ahead of the 192-wide student in both, level with the
   teacher in Dice (-0.012 [-0.04, +0.02]), behind in average precision
   (-0.035 [-0.07, -0.00]).
+  With 24,000 steps (twenty hours) it gives 0.26 and 0.50, and neither
+  difference to the teacher is clear of zero (-0.006 [-0.03, +0.01],
+  -0.028 [-0.06, +0.00]); that is ahead of the same seed at 12,000
+  steps in average precision and not ahead of the other seed.
 - V-JEPA 2.1 was trained at 384 pixels and is run at 256 above. At 384
   (`--vjepa-size 384`, 3.4 times the time per clip) it gives fine-brick
   Dice 0.28 and average precision 0.54; the difference to 256 is not
@@ -221,7 +225,7 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   a scan of 131 slices takes 1.0 s and 2.2 GB at peak with the 2.7 M
   student on patches of 8, and 1.5 s and 3.9 GB with the 10.8 M one. It
   is research output on public data, not a medical device, and in 22 of
-  the 80 held-out patients (16 with the wider student) no brick it flags
+  the 80 held-out patients (16 to 22 with the wider student, by seed) no brick it flags
   holds tumour.
 - One seed per configuration, except where a second is named.
 
