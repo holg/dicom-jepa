@@ -2654,3 +2654,27 @@ differ from its teacher (about 300 M parameters, at 256 pixels) in
 fine-brick Dice or in average precision, and it reads a little lower
 in both. Whether the extra ten hours bought that, or the seed did, is
 open.
+
+## 2026-12-28 · Run M24b (a second seed at 24,000 steps), set up
+
+No result on held-out patients yet. Run M24 left open whether its
+gain over M12 comes from the steps or from the seed.
+
+- Run M24 with seed 2 and nothing else changed: `distill --patch 8
+  --width 384`, 24,000 steps, the fine cache of V-JEPA 2.1 tokens at
+  256 pixels, batch 16, peak learning rate 5e-4, warm-up over a tenth
+  and cosine decay to a tenth of the peak, the training binary of runs
+  K to M24. About 20 hours, 48.8 GB at peak.
+- After it: `align`, `probe --out`; `paired` on fine bricks against
+  M12b (the same seed at 12,000 steps), M24, M12 and V-JEPA 2.1 at 256
+  and at 384 pixels; on the token grid against M12b and the teacher as
+  an observation; the number of held-out patients with fine-brick
+  Dice 0.
+- The gain of longer training is called confirmed only if M24b minus
+  M12b excludes zero in fine-brick average precision or fine-brick
+  Dice, as M24 minus M12 did. If it does not, 24,000 steps are not
+  shown to help and 12,000 stays the setting.
+- The level with V-JEPA 2.1 (256) is called confirmed only if M24b
+  minus V-JEPA 2.1 includes zero in both fine-brick measures.
+- Nothing is tuned on the held-out patients; the numbers are written
+  down as they come.
