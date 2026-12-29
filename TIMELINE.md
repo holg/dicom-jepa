@@ -2745,3 +2745,51 @@ M24b minus M12b there: Dice -0.012 [-0.020, -0.003], average precision
 The entry of 2026-12-28 called M24 level with the teacher in average
 precision by its rule; with the second seed that reads as the better
 of two seeds, not as the setting's result.
+
+## 2026-12-29 · Run N12 (a deeper student: 9 blocks of 384), set up
+
+No result on held-out patients yet. More steps did not help the
+384-wide fine student (runs M24, M24b), so the next change is to the
+student and not to the training: depth.
+
+New in the code, off by default: `distill --blocks N` (6 if not
+given). The number of blocks is written into the checkpoint as before
+and read from it, so `align`, `probe`, `paired` and `score` take a
+deeper encoder unchanged; checked with a 9-block encoder of 30 steps
+in `align`.
+
+Sized before the run, on the training clips only (30 to 40 steps, no
+held-out number looked at):
+
+| Blocks | Parameters | Time per step | Peak memory |
+|---|---|---|---|
+| 6 (runs M12 to M24b) | 10,795,392 | 2.9 s | 48.8 GB |
+| 9 | 16,118,784 | 4.8 s | 66.5 GB |
+| 12 | 21,442,176 | 6.3 s | 83.3 GB |
+
+12 blocks do not leave room on a machine of 96 GB at batch 16, and a
+smaller batch would change two things at once. So 9 blocks.
+
+Set before the run:
+
+- Run M12 with 9 blocks and nothing else changed: `distill --patch 8
+  --width 384 --blocks 9`, 12,000 steps, the fine cache of V-JEPA 2.1
+  tokens at 256 pixels, batch 16, peak learning rate 5e-4, warm-up over
+  a tenth and cosine decay to a tenth of the peak, seed 1. About 16
+  hours. The binary is new; `distill` differs from that of runs K to
+  M24b only by the flag.
+- After it: `align`, `probe --out`; `paired` on fine bricks against
+  M12, M12b, V-JEPA 2.1 at 256 and at 384 pixels; on the token grid
+  against M12, M12b and the teacher as an observation; the number of
+  held-out patients with fine-brick Dice 0.
+- From runs M12 to M24b: two seeds of one setting differ by about 0.02
+  in fine-brick average precision, and a gain over one seed alone was
+  not confirmed by the other. So the deeper student is called better
+  only if N12 minus M12 and N12 minus M12b both exclude zero, in
+  fine-brick average precision or both in fine-brick Dice. One
+  measure of two is enough, which is the weaker part of the rule.
+- If that holds, a second seed of N12 follows before it is quoted as
+  the model's result. If it does not, depth at this width is not shown
+  to help and the 6-block student stays.
+- Nothing is tuned on the held-out patients; the numbers are written
+  down as they come.

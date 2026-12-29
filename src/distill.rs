@@ -336,7 +336,11 @@ pub fn distill_command(options: Options) -> Result<(), String> {
     if width % 64 != 0 {
         return Err(format!("--width {width} is not a multiple of 64"));
     }
-    let c = MiniConfig { channels: windows.len(), patch, width, heads: width / 64, ..MiniConfig::DEFAULT };
+    let depth = options.blocks.unwrap_or(MiniConfig::DEFAULT.depth);
+    if depth > 64 {
+        return Err("--blocks: at most 64".into());
+    }
+    let c = MiniConfig { channels: windows.len(), patch, width, heads: width / 64, depth, ..MiniConfig::DEFAULT };
     if cache.tokens != c.tokens() {
         let (gd, gh, gw) = c.grid();
         return Err(format!(
