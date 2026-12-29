@@ -202,6 +202,8 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   12,000 steps in one seed of two. Over the four runs the student is
   level with the teacher in Dice within about 0.04 and behind by about
   0.04 in average precision.
+  A deeper student (`--blocks 9`, 16.1 M parameters) gives 0.26 and
+  0.50 and is not ahead of both seeds either.
 - V-JEPA 2.1 was trained at 384 pixels and is run at 256 above. At 384
   (`--vjepa-size 384`, 3.4 times the time per clip) it gives fine-brick
   Dice 0.28 and average precision 0.54; the difference to 256 is not

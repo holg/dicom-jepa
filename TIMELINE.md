@@ -2793,3 +2793,53 @@ Set before the run:
   to help and the 6-block student stays.
 - Nothing is tuned on the held-out patients; the numbers are written
   down as they come.
+
+## 2026-12-29 · Run N12: 9 blocks are not shown to be better than 6
+
+Run N12 as set up this morning: run M12 with 9 blocks (16,118,784
+parameters), seed 1. 14 h 18 min, 66.5 GB peak. Loss 1.83 to 0.26,
+cosine to the teacher +0.953 (M12: +0.948).
+
+Fine bricks, 80 held-out patients, patient by patient:
+
+| | Brick Dice | Average precision | Patients with Dice 0 |
+|---|---|---|---|
+| Run M12 (6 blocks, seed 1) | 0.255 [0.21, 0.30] | 0.479 [0.41, 0.55] | 16 |
+| Run M12b (6 blocks, seed 2) | 0.248 [0.20, 0.30] | 0.495 [0.43, 0.57] | 22 |
+| Run N12 (9 blocks, seed 1) | 0.256 [0.21, 0.30] | 0.504 [0.43, 0.58] | 20 |
+| V-JEPA 2.1, 256 px | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] | |
+| N12 minus M12 | +0.001 [-0.015, +0.019] | +0.026 [+0.003, +0.050] | |
+| N12 minus M12b | +0.008 [-0.011, +0.026] | +0.010 [-0.007, +0.027] | |
+| N12 minus V-JEPA 2.1, 256 px | -0.005 [-0.028, +0.021] | -0.026 [-0.054, +0.005] | |
+| N12 minus V-JEPA 2.1, 384 px | -0.022 [-0.050, +0.004] | -0.040 [-0.072, -0.005] | |
+
+Fine-brick AUROC 0.976 [0.96, 0.99].
+
+Reading, by the rule set before the run:
+
+- The deeper student is not called better. It clears zero against M12
+  in average precision (+0.026) and not against M12b (+0.010 [-0.007,
+  +0.027]); the rule asked for both. The 6-block student stays.
+- This is the picture of run M24: ahead of seed 1 at 12,000 steps by
+  about 0.025 in average precision, level with seed 2. Without the
+  second seed of M12, both would have been written down as gains.
+- Against V-JEPA 2.1 at 256 pixels both intervals include zero, as for
+  M24. Given what M24b did to that reading, it is not quoted as level.
+
+On the token grid, an observation: Dice 0.135 [0.10, 0.17], average
+precision 0.601 [0.52, 0.68]; N12 minus M12 +0.008 [+0.000, +0.018]
+and +0.035 [+0.008, +0.062]; N12 minus M12b -0.006 [-0.019, +0.007]
+and -0.004 [-0.022, +0.015]; N12 minus V-JEPA 2.1 -0.018 [-0.036,
+-0.000] and -0.036 [-0.079, +0.004]. Matching anatomy 24.0 mm, 60.3 %
+within 30 mm, rank correlation +0.920. Clips with tumour 0.841;
+tokens 0.976.
+
+Where this leaves the fine student. Five runs at 384 wide (two seeds
+at 12,000 steps, two at 24,000, one with 9 blocks) lie between 0.246
+and 0.256 in fine-brick Dice and between 0.479 and 0.504 in average
+precision, and no change is ahead of both seeds of the plain setting.
+With 80 held-out patients and a seed spread of about 0.02, differences
+of this size cannot be told apart, and each further run compared on
+the same 80 patients makes the next "gain" more likely to be chance.
+The setting of run M12 is the result: 10.8 M parameters, 12,000
+steps.
