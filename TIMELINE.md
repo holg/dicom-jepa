@@ -2678,3 +2678,70 @@ gain over M12 comes from the steps or from the seed.
   minus V-JEPA 2.1 includes zero in both fine-brick measures.
 - Nothing is tuned on the held-out patients; the numbers are written
   down as they come.
+
+## 2026-12-29 · Run M24b: the second seed does not confirm that 24,000 steps help; 12,000 stays the setting
+
+Run M24b as set up on 2026-12-28: run M24 with seed 2. 19 h 27 min,
+48.7 GB peak. Loss 1.83 to 0.24, cosine to the teacher +0.959 (M24:
++0.958).
+
+Fine bricks, 80 held-out patients, patient by patient:
+
+| | Brick Dice | Average precision | Patients with Dice 0 |
+|---|---|---|---|
+| Run M12 (12,000 steps, seed 1) | 0.255 [0.21, 0.30] | 0.479 [0.41, 0.55] | 16 |
+| Run M12b (12,000 steps, seed 2) | 0.248 [0.20, 0.30] | 0.495 [0.43, 0.57] | 22 |
+| Run M24 (24,000 steps, seed 1) | 0.255 [0.21, 0.30] | 0.502 [0.43, 0.57] | 19 |
+| Run M24b (24,000 steps, seed 2) | 0.246 [0.20, 0.29] | 0.483 [0.42, 0.55] | 21 |
+| V-JEPA 2.1, 256 px | 0.261 [0.22, 0.30] | 0.530 [0.46, 0.60] | |
+| M24b minus M12b | -0.003 [-0.022, +0.015] | -0.012 [-0.029, +0.005] | |
+| M24b minus M24 | -0.009 [-0.025, +0.008] | -0.019 [-0.038, -0.001] | |
+| M24b minus M12 | -0.009 [-0.024, +0.006] | +0.005 [-0.015, +0.024] | |
+| M24b minus V-JEPA 2.1, 256 px | -0.015 [-0.039, +0.009] | -0.047 [-0.078, -0.014] | |
+| M24b minus V-JEPA 2.1, 384 px | -0.033 [-0.059, -0.006] | -0.061 [-0.091, -0.030] | |
+
+Fine-brick AUROC 0.975 [0.96, 0.99].
+
+Reading, by the rules set before the run:
+
+- The gain of longer training is not confirmed: M24b minus M12b
+  includes zero in both measures and reads below it (-0.003, -0.012).
+  With seed 1 the doubled steps gave +0.024 in average precision, with
+  seed 2 -0.012. 24,000 steps are not shown to help, and 12,000 stays
+  the setting. The loss on the training clips went down the same in
+  both seeds (0.26 to 0.24, cosine +0.95 to +0.96); on the held-out
+  tumour bricks that bought nothing that two seeds agree on.
+- The level with V-JEPA 2.1 in average precision is not confirmed:
+  M24b is behind the teacher there (-0.047 [-0.078, -0.014]). In Dice
+  the interval includes zero, as for every wide fine student.
+- The two seeds at 24,000 steps differ in average precision (-0.019
+  [-0.038, -0.001]). The spread between seeds, about 0.02, is the size
+  of every difference among the four wide runs.
+
+Over the four runs of the 384-wide fine student (two seeds, two
+lengths), read together and not as a test: fine-brick Dice 0.246 to
+0.255, average precision 0.479 to 0.502, 16 to 22 patients with Dice
+0. Against V-JEPA 2.1 at 256 pixels: Dice -0.006 to -0.015 with every
+interval including zero; average precision -0.028 to -0.051 with three
+intervals of four excluding zero. So the student is level with its
+teacher in Dice within about 0.04 and behind by about 0.04 in average
+precision, and neither more steps nor another seed moves that.
+
+Averaged back onto the token grid, an observation:
+
+| | M12b | M24b | V-JEPA 2.1, 256 px |
+|---|---|---|---|
+| Matching anatomy, median | 24.0 mm | 24.0 mm | 30.0 mm |
+| within 30 mm / rank correlation | 60.5 % / +0.927 | 60.7 % / +0.930 | 50.2 % / +0.815 |
+| Clips with tumour | 0.845 | 0.844 [0.81, 0.87] | |
+| Tokens | 0.977 | 0.973 [0.95, 0.99] | |
+| Brick Dice | 0.141 | 0.129 [0.09, 0.17] | 0.153 |
+| Brick average precision | 0.604 | 0.613 [0.53, 0.70] | 0.636 |
+
+M24b minus M12b there: Dice -0.012 [-0.020, -0.003], average precision
++0.009 [-0.017, +0.041]. M24b minus V-JEPA 2.1: -0.024 [-0.040,
+-0.007] and -0.024 [-0.068, +0.019].
+
+The entry of 2026-12-28 called M24 level with the teacher in average
+precision by its rule; with the second seed that reads as the better
+of two seeds, not as the setting's result.
