@@ -2941,3 +2941,99 @@ left out of the test, which leaves 140 folders.
   repaired after seeing results.
 - One look. Whatever comes is written down; the new patients are then
   no longer unseen, and nothing is tuned on them afterwards.
+
+## 2026-12-30 · On a second collection the student's tumour signal carries over, far below its teacher's, and the two seeds part
+
+The test as set up this morning, run once. 139 of 140 patients of NSCLC
+Radiogenomics read (R01-119: no stack with enough slices on a regular
+grid). Probes and thresholds from the 336 training patients of
+NSCLC-Radiomics; the thresholds printed are those of the earlier runs
+(M12 3.68, M12b 4.17, K12 3.79), so these are the same probes. Run with
+the teacher: 80 min, 36.8 GB peak; M12b 19 min; K12 13 min.
+
+One number of the set-up was wrong: the ceiling. Over all 139 patients
+the best Dice any choice of whole fine bricks can reach is 0.484
+[0.46, 0.51], not the 0.26 of the four pilot patients (that is the
+ceiling on the token grid: 0.260). On the held-out patients of the
+training collection it is 0.518. So the fine-brick numbers of the two
+collections are closer to one scale than was written.
+
+Fine bricks, 139 patients of the second collection:
+
+| | Parameters | AUROC | Brick Dice | Average precision | Patients with Dice 0 |
+|---|---|---|---|---|---|
+| Position, mean and spread of HU | | 0.737 | 0.005 | 0.008 | |
+| Run K12 (192 wide) | 2.7 M | 0.925 | 0.069 [0.05, 0.10] | 0.130 [0.10, 0.16] | 111 |
+| Run M12 (384 wide, seed 1) | 10.8 M | 0.941 | 0.126 [0.09, 0.16] | 0.188 [0.15, 0.23] | 89 |
+| Run M12b (384 wide, seed 2) | 10.8 M | 0.920 | 0.047 [0.03, 0.07] | 0.116 [0.08, 0.15] | 114 |
+| V-JEPA 2.1, frozen, 256 px | about 300 M | 0.967 | 0.208 [0.17, 0.24] | 0.348 [0.30, 0.40] | 57 |
+
+The same encoders on the 80 held-out patients of the training
+collection, from the entries above: K12 0.21 and 0.42, M12 0.255 and
+0.479, M12b 0.248 and 0.495, V-JEPA 2.1 0.261 and 0.530.
+
+Patient by patient:
+
+| | Brick Dice | Average precision |
+|---|---|---|
+| M12 minus position and HU | +0.122 [+0.090, +0.155] | +0.180 [+0.143, +0.219] |
+| M12b minus position and HU | +0.043 [+0.025, +0.065] | +0.108 [+0.079, +0.140] |
+| V-JEPA 2.1 minus position and HU | +0.203 [+0.169, +0.239] | +0.340 [+0.294, +0.387] |
+| M12 minus V-JEPA 2.1 | -0.082 [-0.110, -0.052] | -0.160 [-0.198, -0.122] |
+| M12b minus V-JEPA 2.1 | -0.161 [-0.196, -0.127] | -0.232 [-0.273, -0.190] |
+| M12 minus K12 | +0.057 [+0.035, +0.079] | +0.058 [+0.038, +0.077] |
+| M12b minus K12 | -0.022 [-0.044, -0.000] | -0.014 [-0.038, +0.008] |
+| M12 minus M12b | +0.079 [+0.053, +0.109] | +0.072 [+0.049, +0.098] |
+
+Reading, by the three questions set before the run:
+
+1. The tumour signal carries over. Both seeds are ahead of position
+   and HU in average precision with intervals far from zero, and ahead
+   in 136 and 131 of 139 patients. An encoder of 10.8 M parameters
+   that saw 336 patients of one hospital ranks tumour bricks on
+   another hospital's scans, with thinner slices, another field of
+   view and other outlines, well above what place and density give.
+2. The student is behind its teacher on the new patients, in both
+   measures and both seeds: -0.16 and -0.23 in average precision. On
+   the held-out patients of the training collection it was level in
+   Dice and behind by about 0.04. The teacher keeps about two thirds
+   of its average precision on the new collection (0.530 to 0.348);
+   the student keeps about two fifths (0.479 to 0.188) and a quarter
+   (0.495 to 0.116). "Level with V-JEPA 2.1 in Dice" holds for
+   patients like the training patients and not beyond them.
+3. The wider student's gain does not carry over: M12 is ahead of K12,
+   M12b is not, and reads below it.
+
+What was not asked beforehand and is the larger finding:
+
+- The two seeds, which could not be told apart on the 80 held-out
+  patients (-0.006 in Dice, +0.016 in average precision), differ here
+  by 0.08 and 0.07 with intervals far from zero. Seed 2 is at the
+  level of the student a quarter of its size. What a student does
+  outside its training collection was not visible in any number
+  measured inside it; five runs were compared there within a spread
+  of 0.02 while this was open.
+- Dice with the threshold carried over is 0 in 89 and 114 of 139
+  patients for the students and in 57 for the teacher. As said before
+  the run, the threshold is in the units of another collection; it
+  was not moved.
+- AUROC over bricks stays high (0.94, 0.92, against 0.97), because
+  almost all bricks are not tumour here: 0 % positive, rounded. It
+  does not show the gap; average precision does.
+
+On the token grid (ceiling 0.260), an observation: M12 0.067 and
+0.217, M12b 0.049 and 0.195, K12 0.053 and 0.180, V-JEPA 2.1 0.114 and
+0.372; both seeds behind the teacher in both measures (-0.048, -0.156;
+-0.066, -0.177). Clips with tumour: M12 0.705 [0.67, 0.74], V-JEPA 2.1
+0.726 [0.69, 0.76].
+
+Limits. The new collection differs in several ways at once (slice
+thickness averaged to 3 mm, field of view, reconstruction kernels,
+smaller tumours, other outlines), and this test does not say which of
+them costs the student more than the teacher. The teacher's own probe
+was fitted on the same 336 patients, so the gap is in the encoders
+and not in the labels. The outlines' labels are placeholders and were
+taken as the tumour on the collection's word; positive bricks have
+the density of tissue (mean -248 HU against -511 over training and
+test patients), which fits. These 139 patients are now seen: a change
+made after this entry cannot be judged on them as on new patients.
