@@ -72,6 +72,8 @@ const USAGE: &str = "usage:
                     [--patch 8]       patches of 8 pixels, 16 x 16 tokens per slice pair, for a cache made with --fine
                     [--width W]       tokens of W values instead of 192, a multiple of 64; one attention head per 64
                     [--blocks N]      N encoder blocks instead of 6, at most 64
+  cache-teacher and distill: [--also folder]   the patients of a second folder train along with the training
+                    patients of the corpus, their slices averaged to its slice step; none of them is held out
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
                     [--vjepa file.safetensors] [--vjepa-windows soft+lung+bone] [--vjepa-lora lora.safetensors]
@@ -166,6 +168,9 @@ struct Options {
     /// `probe`: a second folder of patient folders; the probes fitted on the
     /// training patients are judged on these and not on the held-out ones.
     test: Option<String>,
+    /// `cache-teacher` and `distill`: a second folder of patient folders that
+    /// train along with the corpus's training patients.
+    also: Option<String>,
     /// Set by `probe --test` while it loads a test patient: the slice step
     /// in mm that thinner slices are averaged to.
     regrid: Option<f64>,
@@ -242,6 +247,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         vjepa_windows: Vec::new(),
         vjepa_size: 256,
         test: None,
+        also: None,
         regrid: None,
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
@@ -335,6 +341,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,
             "--sadl-target-q" => out.sadl.target_q = Some(value.parse().ok().filter(|v: &f64| *v > 0.0 && *v <= 1.0).ok_or("--sadl-target-q needs a number in 0..=1, above 0")?),
             "--test" => out.test = Some(value.clone()),
+            "--also" => out.also = Some(value.clone()),
             "--vjepa-size" => out.vjepa_size = Some(positive()?).filter(|s| [256, 384].contains(s)).ok_or("--vjepa-size is 256 or 384")?,
             "--vjepa-windows" => {
                 out.vjepa_windows = value

@@ -3037,3 +3037,87 @@ taken as the tumour on the collection's word; positive bricks have
 the density of tissue (mean -248 HU against -511 over training and
 test patients), which fits. These 139 patients are now seen: a change
 made after this entry cannot be judged on them as on new patients.
+
+## 2026-12-30 · Runs P12 and P12b (the student distilled on two collections, judged on a third), set up
+
+No result yet. The last entry found that the student falls far behind
+its teacher on another hospital's scans and that two seeds part there.
+The student had seen the teacher's tokens for 336 patients of one
+hospital only. This asks one thing: does the same student, taught on
+the scans of two collections, do better on a third?
+
+### What is new in the code
+
+- `cache-teacher --also folder` and `distill --also folder`: the
+  patients of a second folder train along with the corpus's training
+  patients. None of them is held out. Their slices are averaged to the
+  corpus's slice step (3 mm) exactly as `probe --test` does for a test
+  patient; a patient whose grid is not the corpus's, or that cannot be
+  brought to 3 mm, is named and left out. Without `--also` nothing
+  changes. Tried on two training patients plus four of the second
+  collection: cache of 78 clips, four steps of `distill`, loss falling.
+
+### The third collection: RIDER Lung CT
+
+- 32 patients with lung cancer, each scanned twice within minutes
+  (Zhao et al. 2009; CT: CC BY 4.0, DOI 10.7937/k9/tcia.2015.u1x8a5nr).
+  Tumour outlines by people for test and retest scan (Wee, Aerts et
+  al. 2020, "RIDER-LungCT-Seg"; CC BY 3.0, DOI
+  10.7937/tcia.2020.jit9grk8) exist for 30 patients' first scan.
+- Fetched: those 30 segmentations of the first scan and the 30 CT
+  series they name (7,245 files, 3.8 GB, none failed). The second
+  scans are not used: they are the same patients. The segmentations by
+  algorithms of the QIN challenge that IDC also holds are not used.
+  Nothing of it is committed.
+- From the files: all 30 at 512 x 512 and 1.25 mm slice step; pixels
+  0.51 to 0.91 mm, median 0.67 (training collection about 0.98,
+  second collection median 0.78). So the body fills still more of the
+  image than in the second collection.
+- Reading was checked on all 30 with a probe fitted on two training
+  patients and a four-step checkpoint, with only the lines about
+  loading shown: 30 of 30 read, 29 with tumour in a clip that overlaps
+  the lungs. No score of that check was looked at, and none could mean
+  anything.
+
+### Set before the runs
+
+- Teacher cache: the 336 files of `tmp/vjepa21-cache-fine` as they
+  are, plus frozen V-JEPA 2.1 (256 pixels, three windows) on every
+  patient of NSCLC Radiogenomics that can be read (144 folders; the
+  139 judged in the last entry and the four pilots are all training
+  patients now), `--fine`, clips every 8 slabs.
+- Run P12: `distill --hold-out 80 --also` that folder, `--patch 8
+  --width 384 --steps 12000 --batch 16 --seed 1 --windows
+  soft+lung+bone`. Everything as run M12 but the training patients.
+  Clips are drawn as before, each cached clip alike, so the second
+  collection is about a quarter of what the student sees. The number
+  of steps stays 12,000: more patients, the same amount of training.
+- Run P12b: the same with `--seed 2`, straight after. The last entry
+  showed that one seed says little on new patients.
+- Judged on the 30 RIDER patients with `probe --hold-out 80 --test`:
+  probes fitted on the 336 training patients of NSCLC-Radiomics only,
+  thresholds from them, as in the last entry; nothing fitted or chosen
+  on RIDER. Runs: P12 with frozen V-JEPA 2.1; P12b; M12; M12b. Then
+  `paired`.
+- Read on fine bricks, average precision first (the threshold is
+  from another collection, as said before), Dice as it comes:
+  1. Does teaching on two collections help on a third? Said only if
+     each of P12 and P12b is above each of M12 and M12b with the
+     interval excluding zero. If some of the four differences exclude
+     zero and some do not: open, and said so.
+  2. The gap to the teacher on RIDER, for all four students, as
+     differences with intervals. "Closed" is not said unless both P12
+     and P12b minus V-JEPA 2.1 include zero.
+  3. At home: P12 and P12b on the 80 held-out patients of
+     NSCLC-Radiomics against M12 and M12b. A cost is said only if
+     each new run is below each old one with zero excluded.
+- Known beforehand: 30 patients give wide intervals. If nothing
+  excludes zero, that is "not shown on 30 patients", not "no effect".
+- A gain could come from more patients or from a second kind of scan;
+  this run does not tell them apart. It also does not say whether the
+  gain, if any, reaches a fourth collection.
+- NSCLC Radiogenomics is training data from here on and cannot test
+  P12. RIDER is looked at once, with these four students; after that
+  its 30 patients are seen.
+- Patients that cannot be read are listed with the reason, not
+  repaired after seeing results.

@@ -9,7 +9,7 @@
 
 use crate::eval::{halved, vjepa_encoder, vjepa_input, Big};
 use crate::mini::{normalise_tokens, patchify, positions, Encoder, MiniConfig, Rng};
-use crate::train::{corpus_patients, input_stats, load_patient, patient_folders, split, Prepared, GRID};
+use crate::train::{also_patients, corpus_patients, input_stats, load_patient, patient_folders, split, Prepared, GRID};
 use crate::volume::tubelets;
 use crate::{device, Options};
 use burn::module::Module;
@@ -190,18 +190,27 @@ pub fn cache_command(mut options: Options) -> Result<(), String> {
         if options.fine { ", kept as they are".to_string() } else { format!(" averaged 2 x 2 in plane onto {gd} x {gh} x {gw}") }
     );
 
-    let (patients, _) = corpus_patients(&options, &c)?;
+    let (patients, step_mm) = corpus_patients(&options, &c)?;
+    let grid = patients.first().map(|p| p.grid).ok_or("no patient")?;
     let names: Vec<String> = patients.into_iter().map(|p| p.prepared.label).collect();
-    let (training, _) = split(names, hold_out, |n| n.as_str())?;
-    let folders = patient_folders(&options.study)?;
+    let (mut training, _) = split(names.clone(), hold_out, |n| n.as_str())?;
+    let mut folders = patient_folders(&options.study)?;
+    // --also: patients of a second folder, none held out, slices averaged
+    // to the corpus step. They follow the corpus's training patients.
+    let corpus_training = training.len();
+    for (folder, patient) in also_patients(&mut options, &c, step_mm, grid, &names, None)? {
+        training.push(patient.prepared.label);
+        folders.push(folder);
+    }
     let dir = Path::new(&out);
     std::fs::create_dir_all(dir).map_err(|e| format!("{out}: {e}"))?;
 
     let started = Instant::now();
     let mut clips: Vec<(String, Vec<usize>)> = Vec::new();
     let (mut made, mut kept, mut bytes) = (0usize, 0usize, 0u64);
-    for name in &training {
+    for (index, name) in training.iter().enumerate() {
         let folder = folders.iter().find(|f| f.file_name().and_then(|n| n.to_str()) == Some(name.as_str())).ok_or("a patient folder is gone")?;
+        options.regrid = (index >= corpus_training).then_some(step_mm);
         let mut patient = load_patient(folder, &options, &c, Some(large))?;
         let cuts = tubelets(patient.prepared.depth, c.frames, stride);
         let size = (cuts.len() * tokens * wide * 2) as u64;
@@ -242,7 +251,18 @@ pub fn cache_command(mut options: Options) -> Result<(), String> {
         ("grid", format!("{gd} x {side} x {side}")),
         ("width", wide.to_string()),
         ("values", "16-bit floats, little-endian".to_string()),
-        ("patients", format!("{} training patients, {} to {}; {hold_out} held out and not in the cache", training.len(), training[0], training[training.len() - 1])),
+        (
+            "patients",
+            format!(
+                "{corpus_training} training patients, {} to {}; {hold_out} held out and not in the cache{}",
+                training[0],
+                training[corpus_training - 1],
+                match &options.also {
+                    Some(also) => format!("; and {} of {also}", training.len() - corpus_training),
+                    None => String::new(),
+                }
+            ),
+        ),
     ];
     write_manifest(dir, &notes, &clips)?;
     println!(
@@ -323,7 +343,7 @@ fn scalar(t: Tensor<1>) -> Result<f32, String> {
 }
 
 /// `distill <corpus> --hold-out K --cache dir --save encoder.safetensors`
-pub fn distill_command(options: Options) -> Result<(), String> {
+pub fn distill_command(mut options: Options) -> Result<(), String> {
     let hold_out = options.hold_out.ok_or("distill needs --hold-out K, as the cache was made")?;
     let cache = Cache::open(options.cache.as_deref().ok_or("distill needs --cache dir, written by cache-teacher")?)?;
     let windows = options.windows();
@@ -349,9 +369,12 @@ pub fn distill_command(options: Options) -> Result<(), String> {
             c.tokens()
         ));
     }
-    let (patients, _) = corpus_patients(&options, &c)?;
+    let (patients, step_mm) = corpus_patients(&options, &c)?;
+    let grid = patients.first().map(|p| p.grid).ok_or("no patient")?;
+    let names: Vec<String> = patients.iter().map(|p| p.prepared.label.clone()).collect();
     let prepared: Vec<Prepared> = patients.into_iter().map(|p| p.prepared).collect();
-    let (training, held_out) = split(prepared, hold_out, |p| p.label.as_str())?;
+    let (mut training, held_out) = split(prepared, hold_out, |p| p.label.as_str())?;
+    training.extend(also_patients(&mut options, &c, step_mm, grid, &names, None)?.into_iter().map(|(_, p)| p.prepared));
     // Every cached clip must belong to a training patient and lie inside it.
     let mut clips = Vec::with_capacity(cache.entries.len());
     for entry in &cache.entries {

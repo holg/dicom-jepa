@@ -739,6 +739,52 @@ pub fn train_command(options: Options) -> Result<(), String> {
     Ok(())
 }
 
+/// The patients of `--also folder`: scans of another collection that
+/// train along with the corpus's training patients. Each is brought to the
+/// corpus's slice step as a test patient of `probe --test` is; the ones
+/// that cannot be, or whose grid is not the corpus's, are named and left
+/// out. A name the corpus already has is an error.
+pub(crate) fn also_patients(
+    options: &mut Options,
+    c: &MiniConfig,
+    step_mm: f64,
+    grid: (usize, usize),
+    taken: &[String],
+    large: Option<usize>,
+) -> Result<Vec<(std::path::PathBuf, Patient)>, String> {
+    let Some(root) = options.also.clone() else {
+        return Ok(Vec::new());
+    };
+    options.regrid = Some(step_mm);
+    let folders = patient_folders(&root)?;
+    let started = Instant::now();
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for folder in folders {
+        let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if taken.contains(&name) {
+            return Err(format!("{name} is in the corpus and in {root}"));
+        }
+        match load_patient(&folder, options, c, large) {
+            Ok(p) if p.grid != grid => skipped.push(format!("{name}: grid {} x {} differs from the corpus", p.grid.0, p.grid.1)),
+            Ok(p) if (p.step - step_mm).abs() > 0.1 * step_mm => skipped.push(format!("{name}: slice step {} mm", p.step)),
+            Ok(p) => kept.push((folder, p)),
+            Err(why) => skipped.push(format!("{name}: {why}")),
+        }
+    }
+    println!(
+        "also        {} patients of {root} train along, slices averaged to {step_mm} mm, of {} folders, loaded in {:.1} s",
+        kept.len(),
+        kept.len() + skipped.len(),
+        started.elapsed().as_secs_f64()
+    );
+    for why in &skipped {
+        println!("  skipped   {why}");
+    }
+    options.regrid = None;
+    Ok(kept)
+}
+
 #[cfg(test)]
 mod regrid_tests {
     use super::average_slices;
