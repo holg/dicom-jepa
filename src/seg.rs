@@ -23,6 +23,9 @@ pub struct Segmentation {
     pub cols: usize,
     /// (Segment Number, Segment Label)
     pub segments: Vec<(u16, String)>,
+    /// Per segment, what its codes say it is: the meanings of its property
+    /// category and type, and its description. Empty strings if absent.
+    pub coded: Vec<(u16, String)>,
     pub frames: Vec<Frame>,
 }
 
@@ -93,10 +96,21 @@ pub fn read(path: &str, grid: usize) -> Result<Segmentation, String> {
     let voxels = rows as usize * cols as usize;
 
     let mut segments = Vec::new();
+    let mut coded = Vec::new();
     for item in obj.element(tags::SEGMENT_SEQUENCE).ok().and_then(|e| e.items()).unwrap_or(&[]) {
         let number = item.element(tags::SEGMENT_NUMBER).ok().and_then(|e| e.to_int::<u16>().ok());
         if let Some(number) = number {
             segments.push((number, text(item, tags::SEGMENT_LABEL).unwrap_or_default()));
+            let meaning = |tag| first(item, tag).and_then(|o| text(o, tags::CODE_MEANING)).unwrap_or_default();
+            coded.push((
+                number,
+                format!(
+                    "{} / {} / {}",
+                    meaning(tags::SEGMENTED_PROPERTY_CATEGORY_CODE_SEQUENCE),
+                    meaning(tags::SEGMENTED_PROPERTY_TYPE_CODE_SEQUENCE),
+                    text(item, tags::SEGMENT_DESCRIPTION).unwrap_or_default()
+                ),
+            ));
         }
     }
 
@@ -110,10 +124,26 @@ pub fn read(path: &str, grid: usize) -> Result<Segmentation, String> {
         .map_err(|e| format!("{path}: {e}"))?
         .to_bytes()
         .map_err(|e| format!("{path}: pixel data is not plain bytes ({e})"))?;
+    // A file with one segment may name it once, in the shared groups, or
+    // not at all for the frames.
+    let segment_of = |o: &InMemDicomObject| {
+        first(o, tags::SEGMENT_IDENTIFICATION_SEQUENCE)
+            .and_then(|o| o.element(tags::REFERENCED_SEGMENT_NUMBER).ok()?.to_int::<u16>().ok())
+    };
+    let shared = obj
+        .element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
+        .ok()
+        .and_then(|e| e.items())
+        .and_then(|items| items.first())
+        .and_then(segment_of)
+        .or(match segments.as_slice() {
+            [(only, _)] => Some(*only),
+            _ => None,
+        });
     let mut frames = Vec::with_capacity(groups.len());
     for (index, group) in groups.iter().enumerate() {
-        let segment = first(group, tags::SEGMENT_IDENTIFICATION_SEQUENCE)
-            .and_then(|o| o.element(tags::REFERENCED_SEGMENT_NUMBER).ok()?.to_int::<u16>().ok())
+        let segment = segment_of(group)
+            .or(shared)
             .ok_or_else(|| format!("{path}: frame {index} names no segment"))?;
         let position: [f64; 3] = first(group, tags::PLANE_POSITION_SEQUENCE)
             .and_then(|o| o.element(tags::IMAGE_POSITION_PATIENT).ok()?.to_multi_float64().ok())
@@ -129,7 +159,7 @@ pub fn read(path: &str, grid: usize) -> Result<Segmentation, String> {
         };
         frames.push(Frame { segment, position, voxels, blocks });
     }
-    Ok(Segmentation { rows: rows as usize, cols: cols as usize, segments, frames })
+    Ok(Segmentation { rows: rows as usize, cols: cols as usize, segments, coded, frames })
 }
 
 #[cfg(test)]

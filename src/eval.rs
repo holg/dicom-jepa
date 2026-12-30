@@ -887,10 +887,15 @@ fn tumour_blocks(patient: &Patient, grid: usize) -> Result<(Vec<u32>, usize), St
             })
             .map(|(number, _)| *number)
             .collect();
+        let wanted = match seg.segments.as_slice() {
+            [(only, _)] if wanted.is_empty() && patient.foreign => vec![*only],
+            _ => wanted,
+        };
         if wanted.is_empty() {
             last = format!(
-                "no tumour segment among {:?}",
-                seg.segments.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>()
+                "no tumour segment among {:?}, coded {:?}",
+                seg.segments.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(),
+                seg.coded.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>()
             );
             continue;
         }
@@ -921,6 +926,13 @@ fn tumour_blocks(patient: &Patient, grid: usize) -> Result<(Vec<u32>, usize), St
         if unmatched * 2 > frames {
             last = format!("{unmatched} of {frames} tumour frames lie on no slice of the stack");
             continue;
+        }
+        // Slices that are the mean of thinner ones: the voxels of the
+        // thin slices that fell on one slice, as voxels of that slice.
+        if patient.thin > 1.0 {
+            for count in blocks.iter_mut() {
+                *count = (*count as f64 / patient.thin).round() as u32;
+            }
         }
         return Ok((blocks, seg.rows / grid * (seg.cols / grid)));
     }
@@ -1259,10 +1271,27 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
 
     // First pass: which patients are usable, and which are held out.
     let (patients, step_mm) = corpus_patients(&options, &c)?;
-    let names: Vec<String> = patients.iter().map(|p| p.prepared.label.clone()).collect();
+    let mut names: Vec<String> = patients.iter().map(|p| p.prepared.label.clone()).collect();
+    let corpus_grid = patients[0].grid;
     drop(patients);
     let (training_names, _) = split(names.clone(), hold_out, |n| n.as_str())?;
-    let folders = patient_folders(&options.study)?;
+    let mut folders = patient_folders(&options.study)?;
+    // With --test the held-out patients of the corpus are not touched:
+    // the patients of the other folder take their place.
+    let mut test_names: Vec<String> = Vec::new();
+    if let Some(test) = options.test.clone() {
+        let others = patient_folders(&test)?;
+        test_names = others.iter().filter_map(|f| f.file_name().and_then(|n| n.to_str()).map(String::from)).collect();
+        if let Some(twice) = test_names.iter().find(|n| names.contains(n)) {
+            return Err(format!("{twice} is in the corpus and in {test}"));
+        }
+        names = training_names.iter().cloned().chain(test_names.iter().cloned()).collect();
+        folders.extend(others);
+        println!(
+            "test        {} patient folders of {test} in place of the held-out patients, which are not read;\n            slices thinner than {step_mm} mm are averaged to {step_mm} mm, tumour voxels with them",
+            test_names.len()
+        );
+    }
 
     let mut clip_names: Vec<String> = ["height", "MiniJepa3D, random init", "MiniJepa3D, trained"].map(String::from).to_vec();
     let mut token_names: Vec<String> =
@@ -1309,8 +1338,15 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             continue;
         };
         let side = if training_names.contains(name) { 0 } else { 1 };
+        options.regrid = test_names.contains(name).then_some(step_mm);
         let result = (|| -> Result<(), String> {
             let mut patient = load_patient(folder, &options, &c, vjepa.as_ref().map(|_| large))?;
+            if patient.grid != corpus_grid {
+                return Err(format!("{} x {} pixels, the corpus has {} x {}", patient.grid.1, patient.grid.0, corpus_grid.1, corpus_grid.0));
+            }
+            if options.regrid.is_some() && (patient.step - step_mm).abs() > 0.1 * step_mm {
+                return Err(format!("slice step {} mm", patient.step));
+            }
             let (blocks, block_voxels) = tumour_blocks(&patient, GRID)?;
             let fine_blocks = match has_fine {
                 true => Some(tumour_blocks(&patient, FINE)?),

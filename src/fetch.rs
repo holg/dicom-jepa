@@ -19,7 +19,10 @@ use std::time::Instant;
 pub const USAGE: &str = "usage:
   dicom-jepa fetch <collection> [--count N] [--modality M] [--min-slices S] [--index idc_index.parquet]
                    [--out folder] [--jobs J] [--list]
-  collection is an IDC collection_id, such as nsclc_radiomics; --list only prints what would be fetched";
+                   [--description text] [--doi text] [--referenced-by folder]
+  collection is an IDC collection_id, such as nsclc_radiomics; --list only prints what would be fetched;
+  --description and --doi keep the series whose description or source DOI holds the text;
+  --referenced-by keeps the series that the segmentations under folder (patient/series/files) were drawn on";
 
 const INDEX_URL: &str =
     "https://github.com/ImagingDataCommons/idc-index-data/releases/download/26.0.0/idc_index.parquet";
@@ -48,6 +51,12 @@ struct Options {
     out: PathBuf,
     jobs: usize,
     list: bool,
+    /// Only series whose description holds this text (case ignored).
+    description: Option<String>,
+    /// Only series whose source DOI holds this text (case ignored).
+    doi: Option<String>,
+    /// Only the series that the segmentations under this folder refer to.
+    referenced_by: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -60,6 +69,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         out: "samples/idc".into(),
         jobs: 16,
         list: false,
+        description: None,
+        doi: None,
+        referenced_by: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -92,6 +104,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--modality" => o.modality = value.clone(),
             "--index" => o.index = value.into(),
             "--out" => o.out = value.into(),
+            "--description" => o.description = Some(value.to_lowercase()),
+            "--doi" => o.doi = Some(value.to_lowercase()),
+            "--referenced-by" => o.referenced_by = Some(value.into()),
             _ => return Err(format!("unknown option {flag}")),
         }
         i += 2;
@@ -215,6 +230,36 @@ fn choose(entries: Vec<Entry>, min_slices: i64, count: usize) -> Vec<Entry> {
     by_patient.into_values().take(count).collect()
 }
 
+/// The series that the segmentations under `folder` (patient/series/files)
+/// name as the images they were drawn on.
+fn referenced_series(folder: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    use dicom_dictionary_std::tags;
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default()
+    };
+    let mut out = std::collections::BTreeSet::new();
+    for patient in list(folder) {
+        for series in list(&patient) {
+            for file in list(&series) {
+                let Ok(obj) = dicom_object::OpenFileOptions::new().read_until(tags::PIXEL_DATA).open_file(&file) else { continue };
+                let is_seg = obj.element(tags::MODALITY).ok().and_then(|e| e.to_str().ok().map(|s| s.trim() == "SEG")).unwrap_or(false);
+                if !is_seg {
+                    break;
+                }
+                for item in obj.element(tags::REFERENCED_SERIES_SEQUENCE).ok().and_then(|e| e.items()).unwrap_or(&[]) {
+                    if let Some(uid) = item.element(tags::SERIES_INSTANCE_UID).ok().and_then(|e| e.to_str().ok()) {
+                        out.insert(uid.trim_matches(|c: char| c.is_whitespace() || c == char::from(0)).to_string());
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("{}: no segmentation that names its series", folder.display()));
+    }
+    Ok(out)
+}
+
 /// A name that is safe as one path component.
 fn safe(name: &str) -> bool {
     !name.is_empty()
@@ -330,7 +375,28 @@ pub fn fetch_command(args: &[String]) -> Result<(), String> {
     if !safe(&o.collection) || !safe(&o.modality) {
         return Err(format!("{}: not a collection id", o.collection));
     }
-    let all = read_index(&o.index, &o.collection, &o.modality)?;
+    let mut all = read_index(&o.index, &o.collection, &o.modality)?;
+    if let Some(text) = &o.description {
+        all.retain(|e| e.description.to_lowercase().contains(text));
+    }
+    if let Some(text) = &o.doi {
+        all.retain(|e| e.doi.to_lowercase().contains(text));
+    }
+    if let Some(folder) = &o.referenced_by {
+        let wanted = referenced_series(folder)?;
+        all.retain(|e| wanted.contains(&e.series));
+    }
+    if o.list {
+        let mut kinds: BTreeMap<(String, String, String), (usize, std::collections::BTreeSet<String>)> = BTreeMap::new();
+        for e in &all {
+            let kind = kinds.entry((e.description.clone(), e.licence.clone(), e.doi.clone())).or_default();
+            kind.0 += 1;
+            kind.1.insert(e.patient.clone());
+        }
+        for ((description, licence, doi), (series, patients)) in &kinds {
+            println!("kind: {series} series of {} patients: \"{description}\", {licence}, DOI {doi}", patients.len());
+        }
+    }
     if all.is_empty() {
         return Err(format!("no {} series in collection {}", o.modality, o.collection));
     }

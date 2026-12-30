@@ -126,6 +126,12 @@ pub(crate) struct Patient {
     pub coarse: Vec<f32>,
     /// The same per block of a `FINE x FINE` grid.
     pub fine: Vec<f32>,
+    /// How many slices of the scan one slice here is the mean of: 1 unless
+    /// the scan was averaged to a coarser slice step.
+    pub thin: f64,
+    /// A patient of `probe --test`: a segmentation with one segment is taken
+    /// as the tumour whatever its label says.
+    pub foreign: bool,
 }
 
 /// Blocks per image side of [`Patient::fine`].
@@ -171,7 +177,22 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
     if z.len() != stack.slices.len() {
         return Err("slices without a position".into());
     }
-    let volume = Volume::load(&study, stack)?;
+    let mut volume = Volume::load(&study, stack)?;
+    let (mut step, mut z, mut thin) = (step, z, 1.0);
+    if let Some(target) = options.regrid.filter(|t| (step - t).abs() > 0.1 * t) {
+        if step > target {
+            return Err(format!("slice step {step} mm is coarser than {target} mm"));
+        }
+        thin = target / step;
+        let towards = if z.len() > 1 && z[1] < z[0] { -1.0 } else { 1.0 };
+        let (data, depth) = average_slices(&volume.data, volume.rows * volume.cols, thin);
+        z = (0..depth).map(|k| z[0] + towards * step * ((k as f64 + 0.5) * thin - 0.5)).collect();
+        volume = Volume { cols: volume.cols, rows: volume.rows, depth, data };
+        step = target;
+        if depth < c.frames {
+            return Err(format!("{depth} slices at {target} mm, fewer than a clip"));
+        }
+    }
     let pixel_area = g.spacing.map(|(row, col)| row * col).ok_or("no pixel spacing")?;
     let mut lung_area = Vec::with_capacity(volume.depth);
     let mut coarse = Vec::new();
@@ -188,6 +209,8 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
     Ok(Patient {
         lung_area,
         coarse,
+        thin,
+        foreign: options.regrid.is_some(),
         fine,
         prepared: Prepared {
             label: name,
@@ -211,6 +234,31 @@ pub(crate) fn load_patient(folder: &std::path::Path, options: &Options, c: &Mini
             windows => volume.tubelet_windows(0..volume.depth, windows, size),
         }),
     })
+}
+
+/// Slices of `plane` values averaged to slices `ratio` times as thick:
+/// slice `k` of the result is the mean of the scan over `k * ratio ..
+/// (k + 1) * ratio` slices, a slice that is only partly inside counting by
+/// the part. What is left over at the end is dropped. Returns the values
+/// and the number of slices.
+pub(crate) fn average_slices(data: &[f32], plane: usize, ratio: f64) -> (Vec<f32>, usize) {
+    let depth = data.len() / plane;
+    let out_depth = ((depth as f64 + 1e-9) / ratio).floor() as usize;
+    let mut out = vec![0f32; out_depth * plane];
+    for k in 0..out_depth {
+        let (from, to) = (k as f64 * ratio, ((k + 1) as f64 * ratio).min(depth as f64));
+        let target = &mut out[k * plane..(k + 1) * plane];
+        for i in from.floor() as usize..(to.ceil() as usize).min(depth) {
+            let part = (((i + 1) as f64).min(to) - (i as f64).max(from)).max(0.0);
+            let weight = (part / (to - from)) as f32;
+            if weight > 0.0 {
+                for (sum, v) in target.iter_mut().zip(&data[i * plane..(i + 1) * plane]) {
+                    *sum += weight * v;
+                }
+            }
+        }
+    }
+    (out, out_depth)
 }
 
 /// The stack `load_patient` would choose, as rounded HU resampled to
@@ -689,4 +737,29 @@ pub fn train_command(options: Options) -> Result<(), String> {
         println!("saved       target encoder to {path}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod regrid_tests {
+    use super::average_slices;
+
+    #[test]
+    fn three_thin_slices_average_to_one() {
+        // Planes of two values; slices 0..7 hold their index.
+        let data: Vec<f32> = (0..7).flat_map(|i| [i as f32, 10.0 * i as f32]).collect();
+        let (out, depth) = average_slices(&data, 2, 3.0);
+        assert_eq!(depth, 2);
+        assert_eq!(out, vec![1.0, 10.0, 4.0, 40.0]);
+    }
+
+    #[test]
+    fn a_slice_partly_inside_counts_by_the_part() {
+        // Slices of 1.25 mm to 3 mm: 2.4 slices each.
+        let data: Vec<f32> = (0..5).map(|i| i as f32).collect();
+        let (out, depth) = average_slices(&data, 1, 2.4);
+        assert_eq!(depth, 2);
+        // 0, 1 whole and 0.4 of 2; then 0.6 of 2, 3 whole, 0.8 of 4.
+        assert!((out[0] - (0.0 + 1.0 + 0.4 * 2.0) / 2.4).abs() < 1e-6);
+        assert!((out[1] - (0.6 * 2.0 + 3.0 + 0.8 * 4.0) / 2.4).abs() < 1e-6);
+    }
 }

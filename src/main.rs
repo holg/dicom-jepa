@@ -78,6 +78,9 @@ const USAGE: &str = "usage:
                     [--vjepa-size 384]   V-JEPA at 384 pixels (24 x 24 tokens per slice pair, area-averaged onto the
                     16 x 16 bricks) instead of 256; align and probe
                     [--ctfm file.safetensors]   CT-FM in place of V-JEPA (align and probe)
+                    [--test folder]   probe: judge the probes on the patients of this folder in place of the held-out
+                    ones, which are not read; slices thinner than the corpus's are averaged to its slice step
+                    and a segmentation with a single segment is taken as the tumour whatever its label
                     [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`,
                     and with a 16 x 16 grid the fine bricks' scores (fine-token-scores.tsv)
@@ -160,6 +163,12 @@ struct Options {
     vjepa_windows: Vec<Window>,
     /// Pixels per image side given to V-JEPA: 256, or 384 with `--vjepa-size`.
     vjepa_size: usize,
+    /// `probe`: a second folder of patient folders; the probes fitted on the
+    /// training patients are judged on these and not on the held-out ones.
+    test: Option<String>,
+    /// Set by `probe --test` while it loads a test patient: the slice step
+    /// in mm that thinner slices are averaged to.
+    regrid: Option<f64>,
     /// Weight of the SADL penalty in `train`; 0 leaves it out.
     sadl_weight: f32,
     sadl: sadl::SadlConfig,
@@ -232,6 +241,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         lora_rank: 8,
         vjepa_windows: Vec::new(),
         vjepa_size: 256,
+        test: None,
+        regrid: None,
         sadl_weight: 0.0,
         sadl: sadl::SadlConfig::DEFAULT,
         var_weight: 0.0,
@@ -323,6 +334,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--sadl-eps" => out.sadl.eps = value.parse().ok().filter(|v: &f64| *v > 0.0).ok_or("--sadl-eps needs a positive number")?,
             "--sadl-alpha" => out.sadl.alpha = value.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v)).ok_or("--sadl-alpha needs a number in 0..=1")?,
             "--sadl-target-q" => out.sadl.target_q = Some(value.parse().ok().filter(|v: &f64| *v > 0.0 && *v <= 1.0).ok_or("--sadl-target-q needs a number in 0..=1, above 0")?),
+            "--test" => out.test = Some(value.clone()),
             "--vjepa-size" => out.vjepa_size = Some(positive()?).filter(|s| [256, 384].contains(s)).ok_or("--vjepa-size is 256 or 384")?,
             "--vjepa-windows" => {
                 out.vjepa_windows = value

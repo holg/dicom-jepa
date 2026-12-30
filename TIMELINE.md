@@ -2843,3 +2843,101 @@ of this size cannot be told apart, and each further run compared on
 the same 80 patients makes the next "gain" more likely to be chance.
 The setting of run M12 is the result: 10.8 M parameters, 12,000
 steps.
+
+## 2026-12-30 · A second collection as a test: NSCLC Radiogenomics, set up
+
+No result on the new patients yet. Everything so far was judged on 80
+held-out patients of one collection (NSCLC-Radiomics, one hospital,
+one protocol), and five student runs were compared on them. The
+checkpoints of runs M12, M12b and K12 and the way their probes are
+fitted are now frozen and judged on patients no run has seen.
+
+### The collection, and why this one
+
+Looked at in the IDC index (release 26.0.0), lung CT with tumour
+outlines by people:
+
+| Collection | Patients with CT and tumour outline | Licence | Taken? |
+|---|---|---|---|
+| NSCLC Radiogenomics (Stanford, Palo Alto VA) | 144 | CC BY 3.0 | yes |
+| NSCLC-Radiomics-Interobserver1 | 21 | CC BY-NC 3.0 | no: same hospital as the training collection, few patients |
+| RIDER Lung CT | 32 | CC BY 3.0 / 4.0 | no: few patients; a possible third set |
+| LIDC-IDRI | about 1,000 | CC BY 3.0 | no: small nodules, another task |
+| Lung-PET-CT-Dx, QIN Lung CT | | CC BY 4.0 | no: outlines by a model, partly corrected |
+
+NSCLC Radiogenomics: Bakr et al., Scientific Data 2018, DOI
+10.7937/K9/TCIA.2017.7hs46erv. 211 patients; 144 have a segmentation
+of the tumour (96 "3D Slicer segmentation result", 48 "ePAD Generated
+DSO"), drawn on one named CT series each. Those 144 segmentations and
+the 144 CT series they name were fetched (20.4 GB, none failed); the
+AI segmentations that IDC also holds for these patients (DOI
+10.5281/zenodo.8345959) were not. Nothing of it is committed.
+
+How it differs from the training collection, from the files alone:
+
+- Slice step 0.625 to 2.5 mm (92 of 144 at 1.25 mm), against 3 mm.
+- Pixels 0.59 to 0.98 mm, median 0.78, against about 0.98: the field
+  of view is smaller and the body fills more of the image.
+- Many reconstructions with sharp lung or bone kernels; scans made for
+  diagnosis and surgery, not for planning radiotherapy.
+- Outlines semi-automatic and edited by radiologists, of the primary
+  tumour only, against GTV-1 drawn by radiation oncologists.
+- Smaller tumours: in four pilot patients the best Dice any choice of
+  whole fine bricks can reach is 0.26, against 0.52 on the held-out
+  patients of the training collection (0.08 against 0.29 on the token
+  grid). So Dice here is not on the scale of the numbers above.
+- The segment labels are placeholders ("Heart", "Segmentation", coded
+  "Physical Object / Heart", "upper arm"). The collection documents
+  these files as the tumour, each has one segment, and that one
+  segment is taken.
+
+### What is new in the code
+
+- `fetch --description`, `--doi`, `--referenced-by folder`: series by
+  what they are, and the CT series that segmentations name.
+- The segmentation reader takes a file whose frames do not name their
+  segment when the file has one segment, and reads the coded meaning
+  of a segment for the message when none is taken.
+- `probe --test folder`: the probes are fitted on the training
+  patients of the corpus exactly as before and judged on the patients
+  of `folder`; the corpus's held-out patients are not read. For the
+  test patients only: slices thinner than the corpus's 3 mm are
+  averaged to 3 mm slabs (a slice partly inside a slab counts by the
+  part; what is left at the end is dropped), tumour voxels are counted
+  per slab and divided by the slices per slab, and a segmentation with
+  one segment is the tumour. Nothing is resampled in plane: a scan is
+  given as it would be given to `score`, 512 x 512 pixels to 128 x
+  128. Without `--test` nothing changes; `cargo test` 61 passed.
+
+The mechanics were checked on four pilot patients (R01-001 to
+R01-004) with probes fitted on two training patients. Those four are
+left out of the test, which leaves 140 folders.
+
+### Set before the run
+
+- Three runs of `probe --hold-out 80 --test`, probes fitted on the 336
+  training patients, thresholds from them, nothing fitted or chosen
+  on the new patients: run M12 together with frozen V-JEPA 2.1 (256
+  pixels, three windows); run M12b; run K12. Then `paired` across the
+  files.
+- Read on fine bricks, Dice and average precision, intervals from
+  resampling patients:
+  1. Does the tumour signal carry over? Said only if M12 minus
+     "position, mean and spread of HU" and M12b minus the same both
+     exclude zero in average precision.
+  2. Student against teacher on new patients. "Level" in a measure
+     only if M12 minus V-JEPA 2.1 and M12b minus V-JEPA 2.1 both
+     include zero; "behind" only if both exclude it; otherwise open.
+  3. Does the wider student's gain carry over? Said only if M12 minus
+     K12 and M12b minus K12 both exclude zero in the same measure.
+- Known beforehand: the threshold is a score of probes fitted on
+  another collection. If scores shift, Dice can fall to nothing while
+  the ranking holds; average precision does not use the threshold and
+  is the first measure here. Dice is reported as it comes and the
+  threshold is not moved.
+- The levels are given beside the ceiling and are not compared with
+  the 80 held-out patients as if they were the same test.
+- Patients that cannot be read are listed with the reason, not
+  repaired after seeing results.
+- One look. Whatever comes is written down; the new patients are then
+  no longer unseen, and nothing is tuned on them afterwards.
