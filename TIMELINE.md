@@ -3121,3 +3121,13 @@ the scans of two collections, do better on a third?
   its 30 patients are seen.
 - Patients that cannot be read are listed with the reason, not
   repaired after seeing results.
+
+Added 2026-12-31, 12:40, while the RIDER test runs and before any of
+its numbers were read: one more reading, asked for from outside.
+
+  4. Seed spread on RIDER: P12 minus P12b beside M12 minus M12b, on
+     fine bricks, in average precision, as paired differences with
+     intervals. "The seeds of the two-collection student lie closer"
+     is said only if M12 minus M12b excludes zero and P12 minus P12b
+     includes it. Two seeds each is a thin basis for a statement
+     about spread: this is a description, not a test.
