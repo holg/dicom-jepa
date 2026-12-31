@@ -3229,3 +3229,92 @@ four do. Both new runs are behind the teacher in both measures.
 
 The setting from here on is P12's: the same student, taught on both
 collections.
+
+## 2026-12-31 · The probe fitted on two collections, judged on a fourth (NLSTSeg), set up
+
+No result yet. Runs P12 and P12b showed that the student taught on two
+collections is far better on a third. The linear probe that turns
+tokens into a tumour score was fitted on the first collection only in
+every test so far, for student and teacher alike. This asks: is that
+probe part of what breaks on other hospitals' scans?
+
+### The fourth collection: NLSTSeg
+
+Looked for with `fetch --survey` (new: every IDC collection with chest
+CT and segmentations or structure sets for the same patients; 65
+lines in release 26.0.0). Outlines of lung tumours by people, not yet
+used here:
+
+| Collection | Patients | Outlines | Licence | Taken? |
+|---|---|---|---|---|
+| NLST with NLSTSeg | 601 (596 with the CT in the index) | DICOM SEG, lesions outlined by experts | CC BY 4.0 | yes |
+| 4D-Lung | 20 | RTSTRUCT, GTV by one physician | CC BY 3.0 | no: 20 patients, needs a structure-set reader; a possible fifth |
+| LIDC-IDRI | 875 | SEG, nodules by up to four readers | CC BY 3.0 | no: nodules, mostly not cancer |
+| Lung-PET-CT-Dx, QIN Lung CT, ACRIN, TCGA, CPTAC lung | | by models | CC BY 4.0 | no |
+
+NLSTSeg: Chen et al., Scientific Data 12, 1475 (2025); in DICOM by
+Krishnaswamy, Clunie, Fedorov, DOI 10.5281/zenodo.17362624; scans
+from the National Lung Screening Trial, DOI 10.7937/tcia.hmq8-j677.
+
+How it differs from all three collections so far, from the index and
+the segmentation files alone:
+
+- Low-dose screening scans of people without symptoms, from many
+  sites and four makers (GE 324, Siemens 187, Toshiba 43, Philips 42
+  of 596). RIDER, like the second collection, is full-dose diagnostic
+  CT; the first is planning CT.
+- Slice thickness 2.5 mm (295), 2 mm (223), 1 to 1.3 mm (50), 3.2 mm
+  (26). RIDER: all 1.25 mm.
+- Lesions found by screening: small. Segment labels are "Lesion N -
+  Tumor - lobe" and, in some files, "Lesion N - Nodule - lobe".
+
+### Set before the runs
+
+- Fetched: the 601 segmentations (250 MB, done, to read their labels)
+  and the 596 CT series they name (56 GB). Not committed.
+- New in the code: `probe --also folder`: the probe is fitted on the
+  corpus's training patients and the patients of that folder, their
+  slices averaged to 3 mm as elsewhere; cross-validation over whole
+  patients of both; threshold from both. A segment whose label holds
+  "tumor" is tumour (checked: no label of the first collection holds
+  it, so nothing changes there; the thresholds printed must stay 3.68
+  and 4.17 for M12 and M12b).
+- Segments labelled "Nodule" are not tumour and are not positives; a
+  file whose only segment is a nodule gives no tumour and the patient
+  is listed as skipped.
+- Probe A: fitted on the 336 training patients of NSCLC-Radiomics, as
+  always. Probe B: on those and the 143 of NSCLC Radiogenomics. Both
+  for P12, for P12b and for frozen V-JEPA 2.1 (256 pixels, three
+  windows): the teacher's probe is refitted exactly as the students'.
+- Judged on every NLSTSeg patient that can be read, with `probe
+  --test`, nothing fitted or chosen there. Fine bricks, average
+  precision first, Dice as it comes, intervals from resampling
+  patients, differences paired.
+  1. Does the two-collection probe help on a fourth collection? Per
+     encoder, B minus A. For the student said only if it excludes
+     zero in both seeds; for the teacher on its own difference.
+  2. Student against teacher under probe A and under probe B, both
+     seeds. "Level" only if both include zero, "behind" only if both
+     exclude it, otherwise open.
+  3. At home: B minus A on the 80 held-out patients, per encoder. A
+     cost is said only if zero is excluded below.
+  4. Again the question of the last entry, on a collection unlike the
+     second: P12 and P12b against M12 and M12b under probe A. Said
+     to hold only if each new run is above each old one with zero
+     excluded.
+  5. As a description: P12 minus P12b under each probe.
+- RIDER under probe B is reported beside its numbers under probe A
+  and marked as seen: a description, not a test.
+- Known beforehand:
+  - A fine brick is about 22 x 22 x 6 mm and counts as tumour when 5 %
+    full, about 140 cubic mm. A lesion under about 12 mm that falls
+    across several bricks may fill none. Such patients have no
+    average precision and drop out; how many is reported, and the
+    rule is not changed after the look.
+  - Scans of 3.2 mm are within the 10 % the loader allows and are
+    taken as 3 mm; thinner ones are averaged.
+  - Reading is checked beforehand on all patients with a throw-away
+    probe and only the lines about loading shown, as for RIDER.
+  - Probe B has seen thin-slice scans averaged to 3 mm; probe A has
+    not. If B helps, that may be why; it is not separated here.
+- One look. The NLSTSeg patients are then seen.

@@ -83,6 +83,8 @@ const USAGE: &str = "usage:
                     [--test folder]   probe: judge the probes on the patients of this folder in place of the held-out
                     ones, which are not read; slices thinner than the corpus's are averaged to its slice step
                     and a segmentation with a single segment is taken as the tumour whatever its label
+                    [--also folder]   probe: fit the probes on the patients of this folder as well, treated as test
+                    patients are; a segment is tumour if its label starts with GTV or holds neoplasm or tumor
                     [--out dir]   also write dir/patients.tsv, one row per patient and encoder, for `clinical`
                     [--out dir --patients A,B]   also write the token scores of these held-out patients, for `frames`,
                     and with a 16 x 16 grid the fine bricks' scores (fine-token-scores.tsv)

@@ -22,7 +22,9 @@ pub const USAGE: &str = "usage:
                    [--description text] [--doi text] [--referenced-by folder]
   collection is an IDC collection_id, such as nsclc_radiomics; --list only prints what would be fetched;
   --description and --doi keep the series whose description or source DOI holds the text;
-  --referenced-by keeps the series that the segmentations under folder (patient/series/files) were drawn on";
+  --referenced-by keeps the series that the segmentations under folder (patient/series/files) were drawn on
+  dicom-jepa fetch --survey [--index idc_index.parquet]
+  the collections with chest CT and segmentations or structure sets for the same patients, one line per source";
 
 const INDEX_URL: &str =
     "https://github.com/ImagingDataCommons/idc-index-data/releases/download/26.0.0/idc_index.parquet";
@@ -363,7 +365,62 @@ fn download(agent: &ureq::Agent, bucket: &str, key: &str, size: u64, target: &Pa
     Err(format!("{key}: {last}"))
 }
 
+/// `fetch --survey`: which collections hold chest CT together with
+/// segmentations or structure sets for the same patients. One line per
+/// collection, kind of annotation, source DOI and licence. Prints only;
+/// who drew the annotations is not in the index and has to be read at the
+/// DOI.
+fn survey(path: &Path) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    const COLUMNS: [&str; 6] = ["collection_id", "PatientID", "Modality", "BodyPartExamined", "license_short_name", "source_DOI"];
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let reader = SerializedFileReader::new(file).map_err(|e| format!("{}: {e}", path.display()))?;
+    let schema = reader.metadata().file_metadata().schema();
+    let fields: Vec<_> = schema.get_fields().iter().filter(|f| COLUMNS.contains(&f.name())).cloned().collect();
+    if fields.len() != COLUMNS.len() {
+        return Err(format!("{}: not an IDC index (columns missing)", path.display()));
+    }
+    let projection = Type::group_type_builder(schema.name()).with_fields(fields).build().map_err(|e| e.to_string())?;
+    let mut chest: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut drawn: BTreeMap<(String, String, String, String), (usize, BTreeSet<String>)> = BTreeMap::new();
+    for row in reader.get_row_iter(Some(projection)).map_err(|e| e.to_string())? {
+        let row = row.map_err(|e| e.to_string())?;
+        let mut v: BTreeMap<&str, String> = BTreeMap::new();
+        for (name, field) in row.get_column_iter() {
+            if let Some(key) = COLUMNS.iter().find(|c| *c == name) {
+                v.insert(key, text(field));
+            }
+        }
+        let get = |k: &str| v.get(k).cloned().unwrap_or_default();
+        let part = get("BodyPartExamined").to_uppercase();
+        match get("Modality").as_str() {
+            "CT" if ["LUNG", "CHEST", "THORAX"].iter().any(|p| part.contains(p)) => {
+                chest.entry(get("collection_id")).or_default().insert(get("PatientID"));
+            }
+            kind @ ("SEG" | "RTSTRUCT") => {
+                let entry = drawn.entry((get("collection_id"), kind.to_string(), get("source_DOI"), get("license_short_name"))).or_default();
+                entry.0 += 1;
+                entry.1.insert(get("PatientID"));
+            }
+            _ => {}
+        }
+    }
+    println!("collection\tkind\tseries\tpatients\tof them with chest CT\tchest CT patients\tlicence\tDOI");
+    for ((collection, kind, doi, licence), (series, patients)) in &drawn {
+        let Some(ct) = chest.get(collection) else { continue };
+        let both = patients.intersection(ct).count();
+        if both > 0 {
+            println!("{collection}\t{kind}\t{series}\t{}\t{both}\t{}\t{licence}\t{doi}", patients.len(), ct.len());
+        }
+    }
+    Ok(())
+}
+
 pub fn fetch_command(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--survey") {
+        let at = args.iter().position(|a| a == "--index").and_then(|i| args.get(i + 1));
+        return survey(Path::new(at.map_or("tmp/idc/idc_index.parquet", |s| s.as_str())));
+    }
     let o = parse(args)?;
     if !o.index.exists() {
         return Err(format!(

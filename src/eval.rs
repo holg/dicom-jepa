@@ -883,12 +883,13 @@ fn tumour_blocks(patient: &Patient, grid: usize) -> Result<(Vec<u32>, usize), St
             .iter()
             .filter(|(_, label)| {
                 let label = label.to_ascii_lowercase();
-                label.starts_with("gtv") || label.contains("neoplasm")
+                label.starts_with("gtv") || label.contains("neoplasm") || label.contains("tumor")
             })
             .map(|(number, _)| *number)
             .collect();
         let wanted = match seg.segments.as_slice() {
-            [(only, _)] if wanted.is_empty() && patient.foreign => vec![*only],
+            // A lone segment of a test patient is the tumour, unless it says it is a nodule.
+            [(only, label)] if wanted.is_empty() && patient.foreign && !label.to_ascii_lowercase().contains("nodule") => vec![*only],
             _ => wanted,
         };
         if wanted.is_empty() {
@@ -1274,7 +1275,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
     let mut names: Vec<String> = patients.iter().map(|p| p.prepared.label.clone()).collect();
     let corpus_grid = patients[0].grid;
     drop(patients);
-    let (training_names, _) = split(names.clone(), hold_out, |n| n.as_str())?;
+    let (mut training_names, _) = split(names.clone(), hold_out, |n| n.as_str())?;
     let mut folders = patient_folders(&options.study)?;
     // With --test the held-out patients of the corpus are not touched:
     // the patients of the other folder take their place.
@@ -1291,6 +1292,20 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             "test        {} patient folders of {test} in place of the held-out patients, which are not read;\n            slices thinner than {step_mm} mm are averaged to {step_mm} mm, tumour voxels with them",
             test_names.len()
         );
+    }
+    // With --also the probes are fitted on the patients of a second folder
+    // too, brought to the corpus's slice step as test patients are.
+    let mut also_names: Vec<String> = Vec::new();
+    if let Some(also) = options.also.clone() {
+        let others = patient_folders(&also)?;
+        also_names = others.iter().filter_map(|f| f.file_name().and_then(|n| n.to_str()).map(String::from)).collect();
+        if let Some(twice) = also_names.iter().find(|n| names.contains(n)) {
+            return Err(format!("{twice} is in {also} and in the corpus or the test folder"));
+        }
+        names.extend(also_names.iter().cloned());
+        training_names.extend(also_names.iter().cloned());
+        folders.extend(others);
+        println!("also        {} patient folders of {also}: the probes are fitted on them as well, slices averaged to {step_mm} mm", also_names.len());
     }
 
     let mut clip_names: Vec<String> = ["height", "MiniJepa3D, random init", "MiniJepa3D, trained"].map(String::from).to_vec();
@@ -1338,7 +1353,7 @@ pub fn probe_command(mut options: Options) -> Result<(), String> {
             continue;
         };
         let side = if training_names.contains(name) { 0 } else { 1 };
-        options.regrid = test_names.contains(name).then_some(step_mm);
+        options.regrid = (test_names.contains(name) || also_names.contains(name)).then_some(step_mm);
         let result = (|| -> Result<(), String> {
             let mut patient = load_patient(folder, &options, &c, vjepa.as_ref().map(|_| large))?;
             if patient.grid != corpus_grid {
