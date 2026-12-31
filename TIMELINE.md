@@ -3191,7 +3191,7 @@ four do. Both new runs are behind the teacher in both measures.
    average precision, about a doubling or more.
 2. The gap to the teacher is not closed. In average precision both
    new runs are behind with zero excluded (−0.05 and −0.07); in Dice
-   both intervals include zero. The gap is a fifth to a third of what
+   both intervals include zero. The gap is a seventh to a third of what
    it was for M12 and M12b (−0.23 and −0.32).
 3. At home, the 80 held-out patients of NSCLC-Radiomics, fine bricks:
    P12 0.252 and 0.505, P12b 0.250 and 0.519, against M12 0.255 and
