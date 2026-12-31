@@ -3131,3 +3131,101 @@ its numbers were read: one more reading, asked for from outside.
      is said only if M12 minus M12b excludes zero and P12 minus P12b
      includes it. Two seeds each is a thin basis for a statement
      about spread: this is a description, not a test.
+
+## 2026-12-31 · Runs P12 and P12b: taught on two collections, the student is far better on a third, in both seeds; still behind the teacher there
+
+The runs and the test as set up yesterday, RIDER looked at once.
+
+Cache: 6,239 clips of 479 patients (336 as before, 143 of NSCLC
+Radiogenomics; R01-119 cannot be read), 26.2 GB, the 143 encoded in
+20 min. P12 (seed 1): 12,000 steps in 9 h 44 min, 54.3 GB peak, loss
+0.286, cosine to the teacher +0.944. P12b (seed 2): 9 h 44 min, loss
+0.292, +0.942. (M12 ended at a lower loss on its 336 patients; the
+second collection is harder to copy.) RIDER with the teacher: 70 min,
+15.3 GB. The thresholds printed for M12 and M12b on RIDER are 3.68
+and 4.17 as in every earlier run: the same probes.
+
+RIDER: 30 folders read, 29 patients with tumour in a clip that
+overlaps the lungs, and those 29 are the patients below. The best
+Dice any choice of whole fine bricks can reach is 0.759 [0.67, 0.85]:
+larger tumours than in the other two collections (0.518 and 0.484),
+so levels are not to be set beside theirs.
+
+### Fine bricks, 29 patients of RIDER, nothing fitted on them
+
+| | AUROC | Dice | Average precision | Patients with Dice 0 |
+|---|---|---|---|---|
+| Position, mean and spread of HU | 0.763 | 0.015 | 0.019 | |
+| M12 (one collection, seed 1) | 0.924 | 0.160 | 0.186 | 17 |
+| M12b (one collection, seed 2) | 0.868 | 0.020 | 0.103 | 26 |
+| P12 (two collections, seed 1) | 0.962 | 0.237 | 0.373 | 13 |
+| P12b (two collections, seed 2) | 0.959 | 0.236 | 0.346 | 13 |
+| V-JEPA 2.1, frozen | 0.972 | 0.290 | 0.419 | 11 |
+
+Paired, first minus second:
+
+| | Dice | Average precision |
+|---|---|---|
+| P12 − M12 | +0.077 [+0.010, +0.144] | +0.186 [+0.104, +0.279] |
+| P12 − M12b | +0.217 [+0.120, +0.323] | +0.270 [+0.175, +0.373] |
+| P12b − M12 | +0.076 [+0.014, +0.144] | +0.160 [+0.081, +0.253] |
+| P12b − M12b | +0.216 [+0.120, +0.325] | +0.243 [+0.153, +0.344] |
+| P12 − V-JEPA 2.1 | −0.053 [−0.118, +0.002] | −0.046 [−0.087, −0.010] |
+| P12b − V-JEPA 2.1 | −0.054 [−0.119, +0.010] | −0.073 [−0.124, −0.027] |
+| M12 − V-JEPA 2.1 | −0.130 [−0.209, −0.053] | −0.233 [−0.329, −0.139] |
+| M12b − V-JEPA 2.1 | −0.270 [−0.390, −0.161] | −0.316 [−0.424, −0.216] |
+| P12 − P12b | +0.001 [−0.030, +0.035] | +0.027 [+0.002, +0.055] |
+| M12 − M12b | +0.140 [+0.069, +0.225] | +0.083 [+0.044, +0.131] |
+
+Token grid (coarse bricks), Dice and average precision: M12 0.124 and
+0.222, M12b 0.061 and 0.182, P12 0.167 and 0.385, P12b 0.155 and
+0.344, V-JEPA 2.1 0.239 and 0.470. The four differences new minus old
+exclude zero in average precision (+0.12 to +0.20); in Dice two of
+four do. Both new runs are behind the teacher in both measures.
+
+### By the readings set beforehand
+
+1. Does teaching on two collections help on a third? Yes: each of P12
+   and P12b is above each of M12 and M12b in average precision with
+   zero excluded, and in Dice as well. The gain is +0.16 to +0.27 in
+   average precision, about a doubling or more.
+2. The gap to the teacher is not closed. In average precision both
+   new runs are behind with zero excluded (−0.05 and −0.07); in Dice
+   both intervals include zero. The gap is a fifth to a third of what
+   it was for M12 and M12b (−0.23 and −0.32).
+3. At home, the 80 held-out patients of NSCLC-Radiomics, fine bricks:
+   P12 0.252 and 0.505, P12b 0.250 and 0.519, against M12 0.255 and
+   0.479, M12b 0.248 and 0.495. No cost. In average precision three
+   of the four differences are above zero with zero excluded (P12b −
+   M12 +0.040 [+0.015, +0.067], P12b − M12b +0.024 [+0.001, +0.047],
+   P12 − M12 +0.027 [+0.005, +0.049]; P12 − M12b +0.010 [−0.008,
+   +0.028]); Dice does not move. Token grid: 0.140 and 0.619, 0.133
+   and 0.632. Slab matching: 24.0 mm both, rank correlation +0.918
+   and +0.923.
+4. Seed spread: M12 − M12b excludes zero (+0.083); P12 − P12b does
+   too, narrowly (+0.027 [+0.002, +0.055]). So by the rule written
+   down "the seeds lie closer" is not said. As a description: the
+   spread is a third of what it was in average precision, and nothing
+   in Dice (0.001 against 0.140).
+
+### What this does and does not say
+
+- It says that the weakness found on the second collection was for a
+  good part a matter of what the student had been shown, and that 143
+  more patients of another kind repair much of it on a third kind.
+- It does not say whether more patients or another kind of scan did
+  it: 479 against 336 patients, and two hospitals' protocols against
+  one, changed together.
+- RIDER is like the second collection in what set that one apart from
+  the first: thin slices, small field of view, scans for diagnosis.
+  A collection unlike both might show less.
+- 29 patients, one look. Those patients are now seen.
+- The probe is still fitted on the first collection only, for student
+  and teacher alike. Whether a probe fitted on two collections moves
+  the numbers further is not tried.
+- The teacher itself goes from 0.53 at home to 0.35 and 0.42 on the
+  other two collections, on tasks that are not on one scale. The
+  student's target stays the teacher.
+
+The setting from here on is P12's: the same student, taught on both
+collections.

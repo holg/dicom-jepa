@@ -213,6 +213,15 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   there, and the wider student is not reliably ahead of the 2.7 M one
   (0.13). What is said above about the student holds for patients like
   its training patients.
+- Taught on both collections (336 and 143 patients, `distill --also`,
+  nothing else changed) and judged on a third (RIDER Lung CT, 29
+  patients, nothing fitted there), the student reaches average
+  precision 0.37 and 0.35 in two seeds against 0.19 and 0.10 for the
+  one-collection student and 0.42 for the teacher: ahead of both old
+  seeds in both new ones, still behind the teacher (-0.05 and -0.07).
+  On the held-out patients of the first collection it loses nothing
+  (0.25 Dice, 0.51 and 0.52 average precision). Whether more patients
+  or a second kind of scan did it is not separated.
 - V-JEPA 2.1 was trained at 384 pixels and is run at 256 above. At 384
   (`--vjepa-size 384`, 3.4 times the time per clip) it gives fine-brick
   Dice 0.28 and average precision 0.54; the difference to 256 is not
