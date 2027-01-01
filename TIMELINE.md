@@ -3318,3 +3318,113 @@ the segmentation files alone:
   - Probe B has seen thin-slice scans averaged to 3 mm; probe A has
     not. If B helps, that may be why; it is not separated here.
 - One look. The NLSTSeg patients are then seen.
+
+## 2027-01-01 · The probe fitted on two collections nearly doubles average precision on a fourth (NLSTSeg), for student and teacher alike; the student stays behind the teacher
+
+Fourteen `probe` runs, one at a time, 16 hours (each run with the
+teacher about 3 h 10 min on NLSTSeg, each student run about 52 min).
+One look, after the queue had ended. Nothing was changed after the
+reading check.
+
+### Who was judged
+
+- 601 folders with a segmentation. 575 read; 574 have tumour in a
+  clip that overlaps the lungs and are judged.
+- Skipped, 26: 16 with no stack with enough slices on a regular grid,
+  5 with no CT series in the index, 5 whose only segments are
+  "Nodule".
+- Of the 574, 34 have no fine brick filled to 5 % and so no average
+  precision: 540 patients in that measure. On the token grid (coarse
+  bricks) 224 drop out, 350 remain. They stay in Dice, where they
+  count as they come.
+- The lesions are small: the best Dice any choice of whole fine bricks
+  can reach is 0.337 [0.32, 0.35], against 0.518 at home and 0.759 on
+  RIDER. Dice is low for that reason in every row below.
+- The thresholds of M12 and M12b are 3.68 and 4.17 as before: the new
+  label rule changed nothing on the first collection.
+
+### NLSTSeg, fine bricks
+
+Probe A is fitted on the 336 training patients of NSCLC-Radiomics,
+probe B on those and the 143 of NSCLC Radiogenomics.
+
+| Encoder | Taught on | Probe | AUROC | Dice | Average precision |
+|---|---|---|---|---|---|
+| M12 | one collection | A | 0.921 | 0.027 | 0.092 |
+| M12b | one collection | A | 0.890 | 0.016 | 0.069 |
+| P12 | two | A | 0.958 | 0.048 | 0.245 |
+| P12b | two | A | 0.966 | 0.061 | 0.266 |
+| V-JEPA 2.1 | (frozen) | A | 0.972 | 0.089 | 0.318 |
+| P12 | two | B | 0.973 | 0.110 | 0.449 |
+| P12b | two | B | 0.977 | 0.110 | 0.491 |
+| V-JEPA 2.1 | (frozen) | B | 0.981 | 0.124 | 0.525 |
+
+Position alone and position with density: average precision 0.005.
+
+### By the readings set beforehand
+
+1. Does the two-collection probe help on a fourth collection? Yes,
+   for every encoder and by the same amount. B minus A in average
+   precision: P12 +0.204 [+0.182, +0.226], P12b +0.225 [+0.201,
+   +0.250], V-JEPA 2.1 +0.207 [+0.185, +0.230]; B is ahead in 471, 477
+   and 472 of 540 patients. In Dice +0.062, +0.049 and +0.036, zero
+   excluded in all three. Token grid: +0.207, +0.195, +0.191 in
+   average precision.
+2. Student against teacher: behind under both probes, in both seeds.
+   Average precision under A: −0.073 [−0.095, −0.050] and −0.052
+   [−0.074, −0.030]; under B: −0.077 [−0.101, −0.052] and −0.034
+   [−0.059, −0.010]. Dice under A −0.041 and −0.028, under B −0.014
+   [−0.025, −0.003] and −0.015 [−0.025, −0.004]. The better probe does
+   not close the gap and does not widen it.
+3. At home, the 80 held-out patients, B minus A: no cost. Average
+   precision P12 +0.016 [+0.000, +0.033], P12b +0.008 [−0.002,
+   +0.018], V-JEPA 2.1 +0.024 [+0.010, +0.040]; Dice +0.004, +0.002,
+   −0.001, all including zero. Under probe B at home: P12 0.256 and
+   0.521, P12b 0.252 and 0.527, V-JEPA 2.1 0.259 and 0.554; student
+   minus teacher in average precision −0.034 [−0.061, −0.005] and
+   −0.028 [−0.054, +0.000], in Dice −0.003 and −0.007 with zero
+   included.
+4. Two collections against one for the student, now on a collection
+   unlike the second: holds. Under probe A each of P12 and P12b is
+   above each of M12 and M12b in average precision with zero excluded:
+   +0.153 [+0.132, +0.175], +0.176 [+0.154, +0.200], +0.174 [+0.154,
+   +0.196], +0.197 [+0.175, +0.220]; in Dice +0.020 to +0.045, zero
+   excluded. About three times the average precision of the
+   one-collection student.
+5. As a description, P12 minus P12b: under A −0.021 [−0.034, −0.007]
+   in average precision and −0.013 in Dice; under B −0.042 [−0.059,
+   −0.026] and 0.000. With 540 patients a difference of 0.02 between
+   seeds is told apart from zero; it is a quarter to a half of the gap
+   to the teacher.
+
+### RIDER under probe B (seen before: a description, not a test)
+
+Fine bricks, Dice and average precision, 29 patients: P12 0.290 and
+0.431 (probe A: 0.237 and 0.373), P12b 0.250 and 0.389 (0.236 and
+0.346), V-JEPA 2.1 0.320 and 0.481 (0.290 and 0.419). B minus A in
+average precision: +0.058 [+0.012, +0.114], +0.043 [−0.011, +0.100],
++0.062 [+0.020, +0.113]. The same direction, a quarter of the size
+seen on NLSTSeg.
+
+### What this does and does not say
+
+- The probe was a large part of what broke on other hospitals' scans,
+  as large as what the student had been shown: on NLSTSeg the step
+  from one to two collections in teaching is +0.15 to +0.20, the step
+  from one to two collections in the probe another +0.20 to +0.22.
+  And it broke for the teacher just as much, so earlier entries that
+  read a fall on a foreign collection as the encoder's weakness
+  overstated it.
+- It does not say why probe B is better. It has seen 143 more
+  patients, a second hospital, thin slices averaged to 3 mm and
+  smaller tumours, all at once.
+- The student's distance to the teacher is not a matter of the probe.
+  It is −0.03 to −0.08 in average precision on every collection
+  looked at so far, at home included, under either probe.
+- Numbers are low in absolute terms. Average precision 0.45 to 0.49
+  for a brick-wise score on screening lesions, Dice 0.11 of a ceiling
+  of 0.34: a measure of what the tokens hold, not a detector.
+- One look at 574 patients. They are now seen.
+
+The setting from here on: the student taught on both collections
+(P12), the probe fitted on both (`probe --also`).

@@ -222,6 +222,16 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   On the held-out patients of the first collection it loses nothing
   (0.25 Dice, 0.51 and 0.52 average precision). Whether more patients
   or a second kind of scan did it is not separated.
+- On a fourth collection (NLSTSeg, 574 patients, low-dose screening
+  scans of four makers, small lesions, nothing fitted there) the
+  two-collection student has average precision 0.25 and 0.27 against
+  0.09 and 0.07 for the one-collection student and 0.32 for the
+  teacher. Fitting the probe on both collections as well (`probe
+  --also`) lifts all three by the same +0.20 to +0.22: 0.45 and 0.49
+  for the student, 0.53 for the teacher. So the linear probe was as
+  much a part of the fall on foreign scans as the encoder, for the
+  teacher too; the student stays behind the teacher by 0.03 to 0.08
+  under either probe. Dice is 0.11 and 0.12 of a ceiling of 0.34.
 - V-JEPA 2.1 was trained at 384 pixels and is run at 256 above. At 384
   (`--vjepa-size 384`, 3.4 times the time per clip) it gives fine-brick
   Dice 0.28 and average precision 0.54; the difference to 256 is not
