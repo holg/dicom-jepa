@@ -19,10 +19,11 @@ use std::time::Instant;
 pub const USAGE: &str = "usage:
   dicom-jepa fetch <collection> [--count N] [--modality M] [--min-slices S] [--index idc_index.parquet]
                    [--out folder] [--jobs J] [--list]
-                   [--description text] [--doi text] [--referenced-by folder]
+                   [--description text] [--doi text] [--referenced-by folder] [--not-in folder]
   collection is an IDC collection_id, such as nsclc_radiomics; --list only prints what would be fetched;
   --description and --doi keep the series whose description or source DOI holds the text;
-  --referenced-by keeps the series that the segmentations under folder (patient/series/files) were drawn on
+  --referenced-by keeps the series that the segmentations under folder (patient/series/files) were drawn on;
+  --not-in leaves out the patients that have a folder under folder
   dicom-jepa fetch --survey [--index idc_index.parquet]
   the collections with chest CT and segmentations or structure sets for the same patients, one line per source";
 
@@ -59,6 +60,8 @@ struct Options {
     doi: Option<String>,
     /// Only the series that the segmentations under this folder refer to.
     referenced_by: Option<PathBuf>,
+    /// Patients with a folder under this one are left out.
+    not_in: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -74,6 +77,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         description: None,
         doi: None,
         referenced_by: None,
+        not_in: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -109,6 +113,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--description" => o.description = Some(value.to_lowercase()),
             "--doi" => o.doi = Some(value.to_lowercase()),
             "--referenced-by" => o.referenced_by = Some(value.into()),
+            "--not-in" => o.not_in = Some(value.into()),
             _ => return Err(format!("unknown option {flag}")),
         }
         i += 2;
@@ -442,6 +447,11 @@ pub fn fetch_command(args: &[String]) -> Result<(), String> {
     if let Some(folder) = &o.referenced_by {
         let wanted = referenced_series(folder)?;
         all.retain(|e| wanted.contains(&e.series));
+    }
+    if let Some(folder) = &o.not_in {
+        let before = all.len();
+        all.retain(|e| !folder.join(&e.patient).is_dir());
+        println!("left out: {} series of patients with a folder under {}", before - all.len(), folder.display());
     }
     if o.list {
         let mut kinds: BTreeMap<(String, String, String), (usize, std::collections::BTreeSet<String>)> = BTreeMap::new();

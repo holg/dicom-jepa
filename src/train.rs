@@ -756,7 +756,11 @@ pub(crate) fn also_patients(
         return Ok(Vec::new());
     };
     options.regrid = Some(step_mm);
-    let folders = patient_folders(&root)?;
+    // Several folders, separated by commas.
+    let mut folders = Vec::new();
+    for one in root.split(',') {
+        folders.extend(patient_folders(one)?);
+    }
     let started = Instant::now();
     let mut kept = Vec::new();
     let mut skipped = Vec::new();

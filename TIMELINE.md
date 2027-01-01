@@ -3428,3 +3428,62 @@ seen on NLSTSeg.
 
 The setting from here on: the student taught on both collections
 (P12), the probe fitted on both (`probe --also`).
+
+## 2027-01-01 · Runs Q12 and Q12b (the student taught on 600 more scans without outlines), set up
+
+No result yet. The aim from here: a student that is level with its
+teacher or ahead of it, at a thirtieth of the size. It is behind by
+0.03 to 0.08 in average precision on every collection so far.
+
+Why this step and not another. Teaching needs scans, not outlines.
+The one change that has moved the student against the teacher was a
+second collection of scans in teaching (P12: the gap on RIDER from
+−0.23 and −0.32 to −0.05 and −0.07, and +0.01 to +0.04 at home).
+Twice the steps (M24), a deeper student (N12) and augmentation (Run I)
+did not. So: more scans, of another kind again.
+
+### Set before the runs
+
+- Scans: 600 CT series of the National Lung Screening Trial (CC BY
+  4.0, DOI 10.7937/tcia.hmq8-j677), one per patient, the first 600
+  patients by identifier that are not among the 601 of NLSTSeg
+  (`fetch nlst --count 600 --not-in samples/idc/nlst`, new), each
+  patient's series with the most slices. 50 GB, not committed. From
+  the index: GE 292, Siemens 206, Philips 58, Toshiba 44; 2.5 mm 292,
+  2 mm 250, 3.2 mm 58; sharp and soft kernels mixed. No outline of
+  them exists here and none is used.
+- New in the code: `--also` takes several folders, separated by
+  commas. Nothing else.
+- Q12 (seed 1) and Q12b (seed 2): P12's setting to the letter
+  (`distill --patch 8 --width 384 --steps 12000 --batch 16 --windows
+  soft+lung+bone`, 10,795,392 parameters, teacher V-JEPA 2.1 at 256
+  pixels), with `--also` naming both NSCLC Radiogenomics and the new
+  folder: about 1,080 training patients in place of 479. The teacher's
+  tokens for the 479 are the cached ones; those of the new scans are
+  added. Scans that cannot be read are listed and left out; nothing is
+  repaired.
+- Judged with the probe fitted on two collections (`probe --also`),
+  as set in the last entry, against the numbers of that entry:
+  - at home, the 80 held-out patients of NSCLC-Radiomics;
+  - RIDER, 29 patients (seen);
+  - NLSTSeg, 574 patients (seen; none of them is taught on, but their
+    kind of scan now is, so this is no longer a foreign collection
+    for Q12 and is read as such).
+- Fine bricks, average precision first, Dice as it comes, differences
+  paired, intervals from resampling patients.
+  1. Do the scans help? Per set: each of Q12 and Q12b above each of
+     P12 and P12b with zero excluded. Otherwise not said.
+  2. Against the teacher, per set: "level" if both seeds include
+     zero, "behind" or "ahead" only if both exclude it on the same
+     side, otherwise open.
+  3. A cost at home is said only if zero is excluded below.
+- Known beforehand: 12,000 steps of 16 clips pass over 479 patients
+  about 31 times and over 1,080 about 14 times. A higher training
+  loss is expected and says nothing. Whether more steps then help is
+  a later question and is asked only if reading 1 holds somewhere.
+- If reading 1 holds nowhere: the next change is the student's input
+  at 256 pixels in place of 128 (the teacher sees 256), on P12's
+  data.
+- Also measured, as a description: seconds per clip and memory of
+  student and teacher on this machine, since "smaller" has a number
+  and "faster" does not yet.

@@ -72,7 +72,7 @@ const USAGE: &str = "usage:
                     [--patch 8]       patches of 8 pixels, 16 x 16 tokens per slice pair, for a cache made with --fine
                     [--width W]       tokens of W values instead of 192, a multiple of 64; one attention head per 64
                     [--blocks N]      N encoder blocks instead of 6, at most 64
-  cache-teacher and distill: [--also folder]   the patients of a second folder train along with the training
+  cache-teacher and distill: [--also folder[,folder]]   the patients of further folders train along with the training
                     patients of the corpus, their slices averaged to its slice step; none of them is held out
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
   dicom-jepa probe  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
