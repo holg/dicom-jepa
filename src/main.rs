@@ -72,6 +72,8 @@ const USAGE: &str = "usage:
                     [--patch 8]       patches of 8 pixels, 16 x 16 tokens per slice pair, for a cache made with --fine
                     [--width W]       tokens of W values instead of 192, a multiple of 64; one attention head per 64
                     [--blocks N]      N encoder blocks instead of 6, at most 64
+                    [--image 256]     the student sees slices of 256 pixels in place of 128; with --patch 16 the
+                    same 16 x 16 tokens per slice pair. The size is kept in the checkpoint
   cache-teacher and distill: [--also folder[,folder]]   the patients of further folders train along with the training
                     patients of the corpus, their slices averaged to its slice step; none of them is held out
   dicom-jepa align  <folder of patient folders> --hold-out K --mini encoder.safetensors [--stride S]
@@ -195,6 +197,8 @@ struct Options {
     fine: bool,
     /// `distill`: the side of a patch in pixels, if not the default.
     patch: Option<usize>,
+    /// `distill`: the student's input size in pixels, in place of 128.
+    image: Option<usize>,
     /// `distill`: the width of a token, if not the default.
     width: Option<usize>,
     /// `distill`: the number of encoder blocks, if not the default.
@@ -261,6 +265,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         cache: None,
         fine: false,
         patch: None,
+        image: None,
         width: None,
         blocks: None,
     };
@@ -335,6 +340,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--patch" => out.patch = Some(positive()?),
             "--width" => out.width = Some(positive()?),
             "--blocks" => out.blocks = Some(positive()?),
+            "--image" => out.image = Some(positive()?),
             "--patients" => out.patients = value.split(',').map(String::from).collect(),
             "--var-weight" => out.var_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--var-weight needs a number, 0 or more")?,
             "--context-weight" => out.context_weight = value.parse().ok().filter(|v: &f32| *v >= 0.0 && v.is_finite()).ok_or("--context-weight needs a number, 0 or more")?,

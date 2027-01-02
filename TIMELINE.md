@@ -3552,3 +3552,47 @@ precision:
 The setting stays P12's (two collections). As written beforehand, the
 next change is the student's input at 256 pixels in place of 128, on
 P12's data.
+
+## 2027-01-02 · Runs R12 and R12b (the student sees 256 pixels, as the teacher does), set up
+
+No result yet. The change named beforehand in the entry on Q12. The
+student has always seen slices of 128 pixels and been asked to give
+the tokens of a teacher that saw 256. What the teacher takes from
+detail the student cannot see, the student cannot copy.
+
+### Set before the runs
+
+- New in the code: `distill --image 256`. With `--patch 16` the token
+  grid is the same 8 x 16 x 16, so the teacher's cached tokens, the
+  probes and every command stay as they are; only the first layer
+  grows (1,536 values per patch in place of 384): 11,237,760
+  parameters against 10,795,392. The size is kept in the checkpoint,
+  as it always was; `align`, `probe` and `score` read it from there
+  (checked on a four-step checkpoint). At more than 128 pixels the
+  training slices are held as 16-bit floats, or they would not fit
+  beside the model; at 128 nothing changes.
+- R12 (seed 1) and R12b (seed 2): P12's setting to the letter, on
+  P12's data (two collections, 479 patients, the cache of P12), with
+  `--image 256 --patch 16` in place of `--patch 8`.
+- Judged as Q12 was: the probe fitted on two collections, fine
+  bricks, average precision first, on the 80 held-out patients at
+  home, on RIDER (29) and on NLSTSeg (574), against P12, P12b and the
+  teacher, differences paired. NLSTSeg is a foreign collection for
+  these runs, as it was for P12.
+  1. Does the sharper input help? Per set: each of R12 and R12b above
+     each of P12 and P12b with zero excluded. Otherwise not said.
+  2. Against the teacher, per set: "level" if both seeds include
+     zero, "behind" or "ahead" only if both exclude it on the same
+     side, otherwise open.
+  3. A cost at home is said only if zero is excluded below.
+- Known beforehand:
+  - Two things change together and are not separated: the pixels the
+    student sees, and a first layer four times as large.
+  - RIDER and NLSTSeg have been looked at before, now for a third
+    setting. Nothing is chosen on them; they are no longer a first
+    look.
+  - If small lesions are where detail counts, NLSTSeg is where a gain
+    should show first.
+- The description of seconds per clip and memory, announced with Q12,
+  is put off: quality comes first, and it is measured once the
+  setting is settled.

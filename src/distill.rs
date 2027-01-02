@@ -348,8 +348,9 @@ pub fn distill_command(mut options: Options) -> Result<(), String> {
     let cache = Cache::open(options.cache.as_deref().ok_or("distill needs --cache dir, written by cache-teacher")?)?;
     let windows = options.windows();
     let patch = options.patch.unwrap_or(MiniConfig::DEFAULT.patch);
-    if patch == 0 || MiniConfig::DEFAULT.image % patch != 0 {
-        return Err(format!("--patch {patch} does not divide the image of {} pixels", MiniConfig::DEFAULT.image));
+    let image = options.image.unwrap_or(MiniConfig::DEFAULT.image);
+    if patch == 0 || image % patch != 0 {
+        return Err(format!("--patch {patch} does not divide the image of {image} pixels"));
     }
     // One attention head per 64 values of a token, as in the default.
     let width = options.width.unwrap_or(MiniConfig::DEFAULT.width);
@@ -360,7 +361,7 @@ pub fn distill_command(mut options: Options) -> Result<(), String> {
     if depth > 64 {
         return Err("--blocks: at most 64".into());
     }
-    let c = MiniConfig { channels: windows.len(), patch, width, heads: width / 64, depth, ..MiniConfig::DEFAULT };
+    let c = MiniConfig { channels: windows.len(), image, patch, width, heads: width / 64, depth, ..MiniConfig::DEFAULT };
     if cache.tokens != c.tokens() {
         let (gd, gh, gw) = c.grid();
         return Err(format!(
@@ -392,6 +393,14 @@ pub fn distill_command(mut options: Options) -> Result<(), String> {
     for (window, (mean, std)) in windows.iter().zip(&stats) {
         println!("input       window {}/{}: mean {mean:.4}, standard deviation {std:.4}", window.center, window.width);
     }
+    // Larger inputs are held as 16-bit floats: four times the pixels would
+    // not fit beside the model otherwise. The default size stays as it was.
+    let compact: Vec<Vec<u16>> = if image > MiniConfig::DEFAULT.image {
+        training.iter_mut().map(|t| std::mem::take(&mut t.data).into_iter().map(to_half).collect()).collect()
+    } else {
+        Vec::new()
+    };
+    let mut unpacked: Vec<f32> = Vec::new();
     println!(
         "teacher     {} ({}); {} clips of {} training patients from the cache, tokens of {}",
         cache.note("teacher").unwrap_or("?"),
@@ -432,7 +441,15 @@ pub fn distill_command(mut options: Options) -> Result<(), String> {
         for _ in 0..options.batch {
             let pick = rng.below(clips.len());
             let (entry, stack) = (&cache.entries[pick], &training[clips[pick]]);
-            patchify(&stack.data[entry.start * frame..(entry.start + c.frames) * frame], &c, &stats, &mut patches);
+            let range = entry.start * frame..(entry.start + c.frames) * frame;
+            match compact.get(clips[pick]) {
+                Some(halves) => {
+                    unpacked.clear();
+                    unpacked.extend(halves[range].iter().map(|h| from_half(*h)));
+                    patchify(&unpacked, &c, &stats, &mut patches);
+                }
+                None => patchify(&stack.data[range], &c, &stats, &mut patches),
+            }
             cache.read(entry, &mut wanted)?;
         }
         let patches = Tensor::<3>::from_data(TensorData::new(patches, [options.batch, c.tokens(), c.patch_len()]), &device);
