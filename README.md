@@ -232,6 +232,12 @@ and with their caveats, are in [TIMELINE.md](TIMELINE.md). In short:
   much a part of the fall on foreign scans as the encoder, for the
   teacher too; the student stays behind the teacher by 0.03 to 0.08
   under either probe. Dice is 0.11 and 0.12 of a ceiling of 0.34.
+- Teaching on 579 more scans without outlines (screening CT of other
+  NLST patients, 1,058 training patients in place of 479, same steps)
+  is not shown to help on any of the three sets: it brings the weaker
+  seed up to the better one on NLSTSeg (0.49 both) and moves nothing
+  else. The student stays 0.03 to 0.07 behind the teacher in average
+  precision.
 - V-JEPA 2.1 was trained at 384 pixels and is run at 256 above. At 384
   (`--vjepa-size 384`, 3.4 times the time per clip) it gives fine-brick
   Dice 0.28 and average precision 0.54; the difference to 256 is not

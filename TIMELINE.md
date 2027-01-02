@@ -3487,3 +3487,68 @@ did not. So: more scans, of another kind again.
 - Also measured, as a description: seconds per clip and memory of
   student and teacher on this machine, since "smaller" has a number
   and "faster" does not yet.
+
+## 2027-01-02 · Runs Q12 and Q12b: 579 more scans without outlines are not shown to help
+
+Two runs of 12,000 steps, 10 h 11 min and 9 h 57 min, 67 GB peak. Of
+the 600 new scans 579 could be read (21: no stack with enough slices
+on a regular grid); 1,058 training patients, 13,287 clips. Final loss
+0.311 in both seeds (P12: 0.286 and 0.292; expected, each scan is
+seen less than half as often), cosine to the teacher +0.936 and
++0.937. Slab matching at home: 24.0 mm both, rank correlation +0.907
+and +0.913. One look, after the queue had ended.
+
+Fine bricks, the probe fitted on two collections, Dice and average
+precision:
+
+| | Home (80) | RIDER (29, seen) | NLSTSeg (574, seen) |
+|---|---|---|---|
+| P12 | 0.256, 0.521 | 0.290, 0.431 | 0.110, 0.449 |
+| P12b | 0.252, 0.527 | 0.250, 0.389 | 0.110, 0.491 |
+| Q12 | 0.258, 0.533 | 0.308, 0.410 | 0.108, 0.489 |
+| Q12b | 0.242, 0.504 | 0.304, 0.426 | 0.103, 0.492 |
+| V-JEPA 2.1 | 0.259, 0.554 | 0.320, 0.481 | 0.124, 0.525 |
+
+### By the readings set beforehand
+
+1. Do the scans help? Not said, on any set. In average precision:
+   - Home: the four differences are +0.012, +0.007, −0.017, −0.023,
+     all including zero.
+   - RIDER: −0.021, +0.021, −0.005, +0.037, all including zero. (In
+     Dice both new runs are above P12b, +0.058 and +0.054 with zero
+     excluded, and not above P12.)
+   - NLSTSeg: both new runs are above P12 (+0.040 [+0.022, +0.059],
+     +0.043 [+0.023, +0.063]) and level with P12b (−0.002, +0.001).
+     The two new seeds lie together (0.489 and 0.492) where the old
+     ones lay apart (0.449 and 0.491): the scans of this kind brought
+     the weaker seed up to the better one and the better one no
+     further.
+2. Against the teacher:
+   - Home: open in average precision (Q12 −0.021 [−0.053, +0.014],
+     Q12b −0.050 [−0.085, −0.015]); level in Dice (−0.001, −0.017,
+     both including zero).
+   - RIDER: open in average precision (−0.071 [−0.127, −0.024],
+     −0.055 [−0.118, +0.005]); level in Dice (−0.012, −0.016).
+   - NLSTSeg: behind, both seeds, both measures (average precision
+     −0.036 [−0.059, −0.014] and −0.033 [−0.057, −0.009]; Dice −0.016
+     and −0.022).
+3. A cost at home: not on fine bricks. On the token grid Q12b is
+   below both old runs in average precision with zero just excluded
+   (−0.023 [−0.050, −0.000], −0.032 [−0.068, −0.004]); Q12 is not.
+
+### What this does and does not say
+
+- More scans of a third kind, at the same number of steps, do not
+  move the student towards the teacher. The step from one collection
+  to two did; the step from two to three does not. What was missing
+  after P12 is not variety of scans.
+- It does not say what more steps on the 1,058 patients would do.
+  That question was tied to reading 1 holding somewhere, and it does
+  not, so it is not asked.
+- The distance to the teacher stays where it was: about −0.03 to
+  −0.07 in average precision, Dice level except on the small lesions
+  of NLSTSeg.
+
+The setting stays P12's (two collections). As written beforehand, the
+next change is the student's input at 256 pixels in place of 128, on
+P12's data.
